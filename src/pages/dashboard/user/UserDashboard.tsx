@@ -31,6 +31,7 @@ import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { getProfiles, Profile } from "@/services/profile.service";
+import { formatAbhaDisplay } from "@/services/abdm.service";
 import { listBookings, getPrescription, Booking } from "@/services/booking.service";
 import { listReportsByProfile } from "@/services/report.service";
 import { listSessions, Session } from "@/services/session.service";
@@ -576,7 +577,7 @@ const UserDashboard = () => {
                     <span className="text-slate-400 font-medium">National Health ID:</span>
                     <Badge className="bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10px] font-mono font-bold flex items-center gap-1">
                       <ShieldCheck className="h-3 w-3 text-emerald-600" />
-                      {activeProfile.abhaAddress || activeProfile.abhaNumber || "ABHA Verified"}
+                      {activeProfile.abhaAddress || formatAbhaDisplay(activeProfile.abhaNumber) || "ABHA Verified"}
                     </Badge>
                   </div>
                 ) : (

@@ -22,7 +22,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { AbdmFlowDialog } from "@/components/abdm/AbdmFlowDialog";
 import { AbdmCardDialog } from "@/components/abdm/AbdmCardDialog";
-import { unlinkAbha } from "@/services/abdm.service";
+import { unlinkAbha, formatAbhaDisplay } from "@/services/abdm.service";
 
 const Profiles = () => {
   const { toast } = useToast();
@@ -42,6 +42,8 @@ const Profiles = () => {
   const [abdmCardOpen, setAbdmCardOpen] = useState(false);
   const [abdmProfileId, setAbdmProfileId] = useState<string | null>(null);
   const [abdmProfileName, setAbdmProfileName] = useState("");
+  const [abdmProfileGender, setAbdmProfileGender] = useState<string | undefined>(undefined);
+  const [abdmProfileDob, setAbdmProfileDob] = useState<string | undefined>(undefined);
 
   // Form fields
   const [name, setName] = useState("");
@@ -358,6 +360,8 @@ const Profiles = () => {
                           onClick={() => {
                             setAbdmProfileId(id);
                             setAbdmProfileName(p.name);
+                            setAbdmProfileGender(p.gender);
+                            setAbdmProfileDob(p.dob);
                             setAbdmFlowOpen(true);
                           }}
                         >
@@ -380,7 +384,7 @@ const Profiles = () => {
                         <div className="text-[11px] space-y-0.5">
                           <div className="flex justify-between text-slate-500 font-medium">
                             <span>Number:</span>
-                            <span className="font-bold text-slate-800 tracking-wider">{p.abhaNumber}</span>
+                            <span className="font-bold text-slate-800 tracking-wider font-mono">{formatAbhaDisplay(p.abhaNumber)}</span>
                           </div>
                           <div className="flex justify-between text-slate-500 font-medium">
                             <span>Address:</span>
@@ -424,7 +428,7 @@ const Profiles = () => {
                         <div className="text-[11px] space-y-0.5">
                           <div className="flex justify-between text-slate-500 font-medium">
                             <span>Number:</span>
-                            <span className="font-bold text-slate-800 tracking-wider">{p.abhaNumber}</span>
+                            <span className="font-bold text-slate-800 tracking-wider font-mono">{formatAbhaDisplay(p.abhaNumber)}</span>
                           </div>
                         </div>
                         <div className="flex gap-2 pt-1">
@@ -620,7 +624,22 @@ const Profiles = () => {
             onOpenChange={setAbdmFlowOpen}
             profileId={abdmProfileId}
             profileName={abdmProfileName}
+            profileGender={abdmProfileGender}
+            profileDob={abdmProfileDob}
             onSuccess={loadProfiles}
+            onSwitchProfileByCode={(patientCode) => {
+              const target = profiles.find((p) => p.patientCode === patientCode);
+              const targetId = target?._id || target?.id;
+              if (targetId) {
+                handleSwitchProfile(targetId);
+              } else {
+                toast({
+                  title: "Profile not found in current list",
+                  description: `Patient code: ${patientCode}`,
+                });
+              }
+            }}
+            onOpenCard={() => setAbdmCardOpen(true)}
           />
           <AbdmCardDialog
             isOpen={abdmCardOpen}

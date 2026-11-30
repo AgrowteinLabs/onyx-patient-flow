@@ -4,10 +4,12 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { useToast } from "@/hooks/use-toast";
+import { useOtpTimer } from "@/hooks/useOtpTimer";
 import { Shield, Loader2, Download, AlertTriangle } from "lucide-react";
 import {
   cardRequestOtp,
   cardVerify,
+  formatAbdmErrorMessage,
   AbdmError
 } from "@/services/abdm.service";
 
@@ -27,6 +29,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
   onSuccess
 }) => {
   const { toast } = useToast();
+  const otpTimer = useOtpTimer(60, 2);
   const [loading, setLoading] = useState(false);
   const [otpSent, setOtpSent] = useState(false);
   const [inlineError, setInlineError] = useState<string | null>(null);
@@ -42,6 +45,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
     setOtp("");
     setCardPng(null);
     setInlineError(null);
+    otpTimer.reset();
   };
 
   const handleOpenChangeInternal = (open: boolean) => {
@@ -51,7 +55,8 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
     onOpenChange(open);
   };
 
-  const requestOtp = useCallback(async () => {
+  const requestOtp = useCallback(async (isResend = false) => {
+    if (isResend && !otpTimer.canResend) return;
     setLoading(true);
     setInlineError(null);
     setCardPng(null);
@@ -59,25 +64,33 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
       const res = await cardRequestOtp(profileId);
       setTxnId(res.txnId);
       setOtpSent(true);
+      setOtp("");
+      if (isResend) {
+        otpTimer.recordResend();
+      } else {
+        otpTimer.reset();
+        otpTimer.start();
+      }
     } catch (err: any) {
       const abdmErr = err as AbdmError;
       console.error("Card Request OTP Error:", abdmErr);
-      setInlineError(abdmErr.error || "Failed to trigger re-authentication OTP.");
+      setInlineError(formatAbdmErrorMessage(abdmErr, "Failed to trigger re-authentication OTP."));
     } finally {
       setLoading(false);
     }
-  }, [profileId]);
+  }, [profileId, otpTimer]);
 
   // Automatically trigger OTP request when the modal opens
   useEffect(() => {
     if (isOpen) {
-      requestOtp();
+      requestOtp(false);
     }
-  }, [isOpen, requestOtp]);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isOpen, profileId]);
 
   const verifyOtp = async () => {
-    if (!otp) {
-      setInlineError("Please enter the OTP code.");
+    if (!/^\d{6}$/.test(otp)) {
+      setInlineError("Please enter a valid 6-digit OTP.");
       return;
     }
 
@@ -99,16 +112,17 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
     } catch (err: any) {
       const abdmErr = err as AbdmError;
       console.error("Card Verify OTP Error:", abdmErr);
+      setOtp("");
       
       // Branch on HTTP status as per Section 7 & 9
       if (abdmErr.httpStatus === 422) {
-        setInlineError("Incorrect OTP. Please check the code and try again.");
+        setInlineError(abdmErr.error || "Invalid OTP. Please enter a valid OTP.");
       } else if (abdmErr.httpStatus === 400 && (abdmErr.code === "OTP_FAILED" || abdmErr.code === "ABDM-1017")) {
         setInlineError("OTP has expired. Please click 'Resend OTP' to request a new code.");
       } else if (abdmErr.httpStatus === 502) {
         setInlineError("Failed to fetch card from ABDM gate. Please request a new OTP and try again.");
       } else {
-        setInlineError(abdmErr.error || "Verification failed.");
+        setInlineError(formatAbdmErrorMessage(abdmErr, "Verification failed."));
       }
     } finally {
       setLoading(false);
@@ -177,24 +191,31 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
           {otpSent && !cardPng && (
             <div className="w-full space-y-4 text-left">
               <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <Label htmlFor="card-otp" className="text-xs font-bold text-slate-700">Enter OTP *</Label>
-                  <button
-                    type="button"
-                    disabled={loading}
-                    onClick={requestOtp}
-                    className="text-xs font-bold text-[#2563eb] hover:underline disabled:opacity-50"
-                  >
-                    Resend OTP
-                  </button>
+                <div className="flex items-center justify-between gap-2">
+                  <Label htmlFor="card-otp" className="text-xs font-bold text-slate-700">Enter 6-digit OTP *</Label>
+                  {otpTimer.hasReachedLimit ? (
+                    <span className="text-[10px] font-semibold text-rose-600">
+                      Maximum OTP resend attempts reached. Please try again later.
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={loading || !otpTimer.canResend}
+                      onClick={() => requestOtp(true)}
+                      className="text-xs font-bold text-[#2563eb] hover:underline disabled:opacity-50 disabled:no-underline"
+                    >
+                      {otpTimer.isActive ? `Resend in ${otpTimer.secondsLeft}s` : "Resend OTP"}
+                    </button>
+                  )}
                 </div>
                 <Input
                   id="card-otp"
-                  placeholder="Enter verification code"
-                  maxLength={8}
+                  inputMode="numeric"
+                  placeholder="6-digit verification code"
+                  maxLength={6}
                   value={otp}
                   onChange={(e) => {
-                    setOtp(e.target.value.replace(/\D/g, ""));
+                    setOtp(e.target.value.replace(/\D/g, "").slice(0, 6));
                     setInlineError(null);
                   }}
                   className="rounded-xl border border-slate-200 tracking-wider text-center"

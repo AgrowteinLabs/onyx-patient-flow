@@ -16,22 +16,65 @@ abdmAxios.interceptors.request.use((config) => {
   return config;
 });
 
+export interface AbdmAlreadyLinkedData {
+  abhaNumberMasked?: string;
+  existingPatientCode?: string | null;
+  existsOnAnotherAccount?: boolean;
+}
+
 export interface AbdmError {
   httpStatus: number;
   code: string | null;
   error: string;
+  data?: AbdmAlreadyLinkedData | Record<string, any> | null;
 }
 
 export interface RequestOtpResult {
   txnId: string;
-  channel?: "aadhaar" | "mobile";
+  channel?: "aadhaar" | "mobile" | string;
 }
 
 export interface CreateVerifyResult {
+  txnId?: string;
   abhaNumber: string;
   abhaAddress: string;
   abhaStatus: "LINKED" | "DEACTIVATED" | "NONE";
-  alreadyExisted: boolean;
+  alreadyExisted?: boolean;
+  isNew?: boolean;
+  mobile?: string;
+  aadhaarMobile?: string;
+}
+
+export interface CreateMobileRequestOtpResult {
+  txnId: string;
+}
+
+export interface CreateMobileVerifyResult {
+  txnId: string;
+  mobileVerified: boolean;
+}
+
+export interface AddressSuggestionsResult {
+  txnId: string;
+  suggestions: string[];
+}
+
+export interface SetAbhaAddressResult {
+  abhaAddress: string;
+  abhaStatus: "LINKED";
+}
+
+export interface MobileSearchAccount {
+  index: number | string;
+  abhaNumber: string;
+  name: string;
+}
+
+export interface MobileSearchResult {
+  txnId: string;
+  accounts: MobileSearchAccount[];
+  noAbha: boolean;
+  message?: string;
 }
 
 export interface ConnectVerifyResult {
@@ -63,20 +106,89 @@ export interface UnlinkResult {
   abhaStatus: "NONE";
 }
 
+export type ConnectIdentifierType =
+  | "abha-number"
+  | "abha-address"
+  | "aadhaar"
+  | "mobile"
+  | "mobile-index";
+
+export type OtpChannel = "aadhaar" | "mobile";
+
+/**
+ * Formats live ABHA number input as NN-NNNN-NNNN-NNNN (max 14 digits).
+ */
+export function formatAbhaInput(raw: string): string {
+  const digits = raw.replace(/\D/g, "").slice(0, 14);
+  const parts: string[] = [];
+  if (digits.length > 0) parts.push(digits.slice(0, 2));
+  if (digits.length > 2) parts.push(digits.slice(2, 6));
+  if (digits.length > 6) parts.push(digits.slice(6, 10));
+  if (digits.length > 10) parts.push(digits.slice(10, 14));
+  return parts.join("-");
+}
+
+/**
+ * Formats a 14-digit ABHA number as NN-NNNN-NNNN-NNNN for display,
+ * while preserving already-masked values such as 91-XXXX-XXXX-8857.
+ */
+export function formatAbhaDisplay(raw?: string | null): string {
+  if (!raw) return "";
+  const compact = raw.replace(/[\s-]/g, "");
+  if (/^\d{14}$/.test(compact)) {
+    return `${compact.slice(0, 2)}-${compact.slice(2, 6)}-${compact.slice(6, 10)}-${compact.slice(10, 14)}`;
+  }
+  return raw;
+}
+
+/**
+ * Normalizes raw ABDM backend/gateway error strings into user-friendly messages
+ * per W6/W7 requirements while preserving required test-case messages.
+ */
+export function formatAbdmErrorMessage(err: Partial<AbdmError> | undefined, fallback: string): string {
+  const raw = (err?.error || "").trim();
+  if (!raw) return fallback;
+
+  const lower = raw.toLowerCase();
+
+  // Replace raw ABDM field validation text like "loginId: LoginId is invalid"
+  if (lower.includes("loginid") && lower.includes("invalid")) {
+    return "Please enter a valid ABHA Number or ABHA Address.";
+  }
+
+  // Friendly 30-minute OTP lockout message
+  if (
+    lower.includes("30 min") ||
+    lower.includes("30-min") ||
+    lower.includes("lockout") ||
+    lower.includes("locked") ||
+    (lower.includes("exceeded") && lower.includes("otp")) ||
+    (lower.includes("too many") && lower.includes("attempt"))
+  ) {
+    return "Try again in 30 minutes, or use another way to connect.";
+  }
+
+  if (err?.httpStatus === 429) {
+    return "Please wait a moment and try again.";
+  }
+
+  return raw;
+}
+
 async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
   try {
     const response = await requestPromise;
     const body = response.data;
-    
-    // In postman collection, success shape is: { status: "success", data: ... }
+
     if (body && body.status === "fail") {
       throw {
         httpStatus: response.status || 400,
         code: body.code || null,
         error: body.error || "Request failed",
-      };
+        data: body.data ?? null,
+      } satisfies AbdmError;
     }
-    
+
     return (body && body.data) !== undefined ? body.data : body;
   } catch (err: any) {
     if (err.httpStatus) {
@@ -86,18 +198,20 @@ async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
       const response = err.response;
       const status = response?.status || 500;
       const responseData = response?.data;
-      
+
       throw {
         httpStatus: status,
         code: responseData?.code || null,
         error: responseData?.error || responseData?.message || err.message || "Network or server error",
-      };
+        data: responseData?.data ?? null,
+      } satisfies AbdmError;
     }
     throw {
       httpStatus: 500,
       code: null,
       error: err.message || "An unexpected error occurred",
-    };
+      data: null,
+    } satisfies AbdmError;
   }
 }
 
@@ -121,16 +235,74 @@ export const createVerify = async (
   );
 };
 
+export const createMobileRequestOtp = async (
+  profileId: string,
+  txnId: string,
+  mobile: string
+): Promise<CreateMobileRequestOtpResult> => {
+  return handleRequest<CreateMobileRequestOtpResult>(
+    abdmAxios.post(`/api/abdm/${profileId}/create/mobile/request-otp`, { txnId, mobile })
+  );
+};
+
+export const createMobileVerify = async (
+  profileId: string,
+  txnId: string,
+  otp: string
+): Promise<CreateMobileVerifyResult> => {
+  return handleRequest<CreateMobileVerifyResult>(
+    abdmAxios.post(`/api/abdm/${profileId}/create/mobile/verify`, { txnId, otp })
+  );
+};
+
+export const getAddressSuggestions = async (
+  profileId: string,
+  txnId: string
+): Promise<AddressSuggestionsResult> => {
+  return handleRequest<AddressSuggestionsResult>(
+    abdmAxios.get(`/api/abdm/${profileId}/create/address-suggestions`, {
+      params: { txnId },
+    })
+  );
+};
+
+export const setAbhaAddress = async (
+  profileId: string,
+  txnId: string,
+  abhaAddress: string
+): Promise<SetAbhaAddressResult> => {
+  return handleRequest<SetAbhaAddressResult>(
+    abdmAxios.post(`/api/abdm/${profileId}/create/address`, { txnId, abhaAddress })
+  );
+};
+
+export const connectMobileSearch = async (
+  profileId: string,
+  mobile: string
+): Promise<MobileSearchResult> => {
+  return handleRequest<MobileSearchResult>(
+    abdmAxios.post(`/api/abdm/${profileId}/connect/mobile-search`, { mobile })
+  );
+};
+
 export const connectRequestOtp = async (
   profileId: string,
-  identifierType: "abha-number" | "aadhaar" | "mobile",
-  identifier: string
+  identifierType: ConnectIdentifierType,
+  identifier: string,
+  options?: { otpVia?: OtpChannel; txnId?: string }
 ): Promise<RequestOtpResult> => {
+  const payload: Record<string, string> = {
+    identifierType,
+    identifier,
+  };
+  if (options?.otpVia) {
+    payload.otpVia = options.otpVia;
+  }
+  if (options?.txnId) {
+    payload.txnId = options.txnId;
+  }
   return handleRequest<RequestOtpResult>(
-    abdmAxios.post(`/api/abdm/${profileId}/connect/request-otp`, {
-      identifierType,
-      identifier,
-    })
+    abdmAxios.post(`/api/abdm/${profileId}/connect/request-otp`, payload)
   );
 };
 
