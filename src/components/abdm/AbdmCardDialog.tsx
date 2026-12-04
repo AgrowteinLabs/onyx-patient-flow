@@ -50,6 +50,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
 
   const handleOpenChangeInternal = (open: boolean) => {
     if (!open) {
+      if (loading) return;
       resetState();
     }
     onOpenChange(open);
@@ -73,7 +74,6 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
       }
     } catch (err: any) {
       const abdmErr = err as AbdmError;
-      console.error("Card Request OTP Error:", abdmErr);
       setInlineError(formatAbdmErrorMessage(abdmErr, "Failed to trigger re-authentication OTP."));
     } finally {
       setLoading(false);
@@ -111,14 +111,13 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
       }
     } catch (err: any) {
       const abdmErr = err as AbdmError;
-      console.error("Card Verify OTP Error:", abdmErr);
       setOtp("");
       
       // Branch on HTTP status as per Section 7 & 9
       if (abdmErr.httpStatus === 422) {
         setInlineError(abdmErr.error || "Invalid OTP. Please enter a valid OTP.");
       } else if (abdmErr.httpStatus === 400 && (abdmErr.code === "OTP_FAILED" || abdmErr.code === "ABDM-1017")) {
-        setInlineError("OTP has expired. Please click 'Resend OTP' to request a new code.");
+        setInlineError(abdmErr.error || "OTP has expired. Request a new code.");
       } else if (abdmErr.httpStatus === 502) {
         setInlineError("Failed to fetch card from ABDM gate. Please request a new OTP and try again.");
       } else {
@@ -255,6 +254,12 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
           >
             Close
           </Button>
+
+          {!otpSent && !loading && (
+            <Button type="button" onClick={() => requestOtp()}>
+              Request OTP
+            </Button>
+          )}
 
           {otpSent && !cardPng && (
             <Button
