@@ -45,7 +45,7 @@ import { useSearchParams, useNavigate } from "react-router-dom";
 import { presenceService } from "@/services/presence.service";
 import { getBookingLifecycle } from "@/utils/booking-lifecycle";
 import { DevicePermissionsModal } from "@/components/shared/DevicePermissionsModal";
-import { openPrescriptionPdf } from "@/utils/prescriptionPdf";
+import { openPatientPrescriptionPdf } from "@/utils/prescriptionPdf";
 
 const loadRazorpayScript = () => {
   return new Promise((resolve) => {
@@ -224,8 +224,9 @@ const Consultations = () => {
           title: "Preparing Official Prescription PDF",
           description: `Opening printable PDF for Dr. ${rxData.doctorDigitalSignature?.doctorName || rxData.doctorName || booking.doctorId?.name || "Doctor"}...`
         });
-        openPrescriptionPdf({
+        await openPatientPrescriptionPdf({
           ...rxData,
+          profileId: typeof booking.profileId === "string" ? booking.profileId : booking.profileId?._id || booking.profileId?.id,
           doctorName: rxData.doctorDigitalSignature?.doctorName || rxData.doctorName || booking.doctorId?.name || "Consulting Doctor",
           doctorSpecialty: booking.doctorId?.specialty || rxData.doctorSpecialty || "General Medicine",
           bookingId: bId,

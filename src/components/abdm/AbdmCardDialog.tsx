@@ -9,6 +9,7 @@ import { Shield, Loader2, Download, AlertTriangle } from "lucide-react";
 import {
   cardRequestOtp,
   cardVerify,
+  otpDestination,
   formatAbdmErrorMessage,
   AbdmError
 } from "@/services/abdm.service";
@@ -18,6 +19,7 @@ interface AbdmCardDialogProps {
   onOpenChange: (open: boolean) => void;
   profileId: string;
   profileName: string;
+  kycVerified?: boolean;
   onSuccess: () => void;
 }
 
@@ -26,6 +28,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
   onOpenChange,
   profileId,
   profileName,
+  kycVerified,
   onSuccess
 }) => {
   const { toast } = useToast();
@@ -36,12 +39,19 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
 
   // States
   const [txnId, setTxnId] = useState("");
+  const [firstOtpTxnId, setFirstOtpTxnId] = useState("");
+  const [otpMessage, setOtpMessage] = useState("");
+  const [requestKycVerified, setRequestKycVerified] = useState<boolean>();
+  const cardUnavailable = kycVerified === false || requestKycVerified === false;
   const [otp, setOtp] = useState("");
   const [cardPng, setCardPng] = useState<string | null>(null);
 
   const resetState = () => {
     setOtpSent(false);
     setTxnId("");
+    setFirstOtpTxnId("");
+    setOtpMessage("");
+    setRequestKycVerified(undefined);
     setOtp("");
     setCardPng(null);
     setInlineError(null);
@@ -62,7 +72,14 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
     setInlineError(null);
     setCardPng(null);
     try {
-      const res = await cardRequestOtp(profileId);
+      const res = await cardRequestOtp(profileId, isResend ? firstOtpTxnId : undefined);
+      setRequestKycVerified(res.kycVerified);
+      if (res.kycVerified === false) {
+        setOtpSent(false);
+        return;
+      }
+      setOtpMessage(otpDestination(res));
+      if (!isResend) setFirstOtpTxnId(res.txnId);
       setTxnId(res.txnId);
       setOtpSent(true);
       setOtp("");
@@ -74,19 +91,24 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
       }
     } catch (err: any) {
       const abdmErr = err as AbdmError;
-      setInlineError(formatAbdmErrorMessage(abdmErr, "Failed to trigger re-authentication OTP."));
+      if (abdmErr.code === "TRANSACTION_EXPIRED") {
+        setOtpSent(false);
+        setInlineError(abdmErr.error || "Card OTPs are valid for 10 minutes. Request a new code.");
+      } else {
+        setInlineError(formatAbdmErrorMessage(abdmErr, "Failed to trigger re-authentication OTP."));
+      }
     } finally {
       setLoading(false);
     }
-  }, [profileId, otpTimer]);
+  }, [profileId, otpTimer, firstOtpTxnId]);
 
   // Automatically trigger OTP request when the modal opens
   useEffect(() => {
-    if (isOpen) {
+    if (isOpen && kycVerified !== false) {
       requestOtp(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isOpen, profileId]);
+  }, [isOpen, profileId, kycVerified]);
 
   const verifyOtp = async () => {
     if (!/^\d{6}$/.test(otp)) {
@@ -113,15 +135,11 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
       const abdmErr = err as AbdmError;
       setOtp("");
       
-      // Branch on HTTP status as per Section 7 & 9
-      if (abdmErr.httpStatus === 422) {
-        setInlineError(abdmErr.error || "Invalid OTP. Please enter a valid OTP.");
-      } else if (abdmErr.httpStatus === 400 && (abdmErr.code === "OTP_FAILED" || abdmErr.code === "ABDM-1017")) {
-        setInlineError(abdmErr.error || "OTP has expired. Request a new code.");
-      } else if (abdmErr.httpStatus === 502) {
-        setInlineError("Failed to fetch card from ABDM gate. Please request a new OTP and try again.");
+      if (abdmErr.code === "TRANSACTION_EXPIRED") {
+        setOtpSent(false);
+        setInlineError(abdmErr.error || "Card OTPs are valid for 10 minutes. Request a new code.");
       } else {
-        setInlineError(formatAbdmErrorMessage(abdmErr, "Verification failed."));
+        setInlineError(abdmErr.error || "Verification failed.");
       }
     } finally {
       setLoading(false);
@@ -180,6 +198,9 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
         )}
 
         <div className="py-4 px-2 flex flex-col items-center justify-center min-h-[120px]">
+          {cardUnavailable && (
+            <p className="text-sm text-slate-600">Complete ABHA KYC verification before downloading your card.</p>
+          )}
           {loading && !otpSent && (
             <div className="flex flex-col items-center gap-2">
               <Loader2 className="h-8 w-8 text-[#2563eb] animate-spin" />
@@ -189,12 +210,14 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
 
           {otpSent && !cardPng && (
             <div className="w-full space-y-4 text-left">
+              {otpMessage && <p role="status" className="text-sm text-slate-600">{otpMessage}</p>}
               <div className="space-y-1.5">
                 <div className="flex items-center justify-between gap-2">
                   <Label htmlFor="card-otp" className="text-xs font-bold text-slate-700">Enter 6-digit OTP *</Label>
+                  <span className="text-xs text-slate-600">{otpTimer.maxResends - otpTimer.resendCount} resends left</span>
                   {otpTimer.hasReachedLimit ? (
                     <span className="text-[10px] font-semibold text-rose-600">
-                      Maximum OTP resend attempts reached. Please try again later.
+                      Maximum OTP resend attempts reached. Please try again after 30 mins
                     </span>
                   ) : (
                     <button
@@ -255,7 +278,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
             Close
           </Button>
 
-          {!otpSent && !loading && (
+          {!cardUnavailable && !otpSent && !loading && (
             <Button type="button" onClick={() => requestOtp()}>
               Request OTP
             </Button>
@@ -264,7 +287,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
           {otpSent && !cardPng && (
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || otp.length !== 6}
               onClick={verifyOtp}
               className="bg-[#2563eb] hover:bg-[#2563eb]/90 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >

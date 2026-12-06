@@ -644,6 +644,7 @@ const Profiles = () => {
           <AbdmCardDialog
             isOpen={abdmCardOpen}
             onOpenChange={setAbdmCardOpen}
+            kycVerified={profiles.find((profile) => (profile._id || profile.id) === abdmProfileId)?.abhaKycVerified}
             profileId={abdmProfileId}
             profileName={abdmProfileName}
             onSuccess={loadProfiles}

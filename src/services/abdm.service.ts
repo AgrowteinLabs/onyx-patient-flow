@@ -1,6 +1,6 @@
 import axios from "axios";
 import { API_BASE_URL } from "@/lib/api-config";
-import { getAuthToken } from "@/lib/api-request";
+import { getAuthToken, refreshAuthToken } from "@/lib/api-request";
 
 const abdmAxios = axios.create({
   baseURL: API_BASE_URL,
@@ -16,6 +16,14 @@ abdmAxios.interceptors.request.use((config) => {
   return config;
 });
 
+abdmAxios.interceptors.response.use(undefined, async (error) => {
+  const config = error.config;
+  if (error.response?.status !== 401 || !config || config.abdmRetried) throw error;
+  config.abdmRetried = true;
+  await refreshAuthToken();
+  return abdmAxios.request(config);
+});
+
 export interface AbdmAlreadyLinkedData {
   abhaNumberMasked?: string;
   existingPatientCode?: string | null;
@@ -25,13 +33,17 @@ export interface AbdmAlreadyLinkedData {
 export interface AbdmError {
   httpStatus: number;
   code: string | null;
+  addressExists?: boolean;
   error: string;
   data?: AbdmAlreadyLinkedData | Record<string, any> | null;
 }
 
 export interface RequestOtpResult {
   txnId: string;
-  channel?: "aadhaar" | "mobile" | string;
+  channel?: string;
+  message?: string;
+  maskedMobile?: string;
+  kycVerified?: boolean;
 }
 
 export interface CreateVerifyResult {
@@ -65,6 +77,7 @@ export interface SetAbhaAddressResult {
 }
 
 export interface MobileSearchAccount {
+  abhaAddress?: string;
   index: number | string;
   abhaNumber: string;
   name: string;
@@ -87,6 +100,7 @@ export interface ConnectVerifyResult {
     abhaNumber: string;
     name: string;
     abhaStatus: "ACTIVE" | "DEACTIVATED";
+    abhaAddress?: string;
   }>;
 }
 
@@ -184,6 +198,7 @@ async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
       throw {
         httpStatus: response.status || 400,
         code: body.code || null,
+        addressExists: body.addressExists === true,
         error: body.error || "Request failed",
         data: body.data ?? null,
       } satisfies AbdmError;
@@ -202,6 +217,7 @@ async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
       throw {
         httpStatus: status,
         code: responseData?.code || null,
+        addressExists: responseData?.addressExists === true,
         error: responseData?.error || responseData?.message || err.message || "Network or server error",
         data: responseData?.data ?? null,
       } satisfies AbdmError;
@@ -217,10 +233,11 @@ async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
 
 export const createRequestOtp = async (
   profileId: string,
-  aadhaar: string
+  aadhaar: string,
+  resendOf?: string
 ): Promise<RequestOtpResult> => {
   return handleRequest<RequestOtpResult>(
-    abdmAxios.post(`/api/abdm/${profileId}/create/request-otp`, { aadhaar })
+    abdmAxios.post(`/api/abdm/${profileId}/create/request-otp`, { aadhaar, resendOf })
   );
 };
 
@@ -276,6 +293,15 @@ export const setAbhaAddress = async (
   );
 };
 
+export const connectAddressSearch = (profileId: string, abhaAddress: string) =>
+  handleRequest<{ authMethods: OtpChannel[] }>(
+    abdmAxios.post(`/api/abdm/${profileId}/connect/address-search`, { abhaAddress })
+  );
+
+export function otpDestination(result: RequestOtpResult): string {
+  return result.message || (result.maskedMobile ? `OTP sent to ${result.maskedMobile}` : "");
+}
+
 export const connectMobileSearch = async (
   profileId: string,
   mobile: string
@@ -289,12 +315,13 @@ export const connectRequestOtp = async (
   profileId: string,
   identifierType: ConnectIdentifierType,
   identifier: string,
-  options?: { otpVia?: OtpChannel; txnId?: string }
+  options?: { otpVia?: OtpChannel; txnId?: string; resendOf?: string }
 ): Promise<RequestOtpResult> => {
   const payload: Record<string, string> = {
     identifierType,
     identifier,
   };
+  if (options?.resendOf) payload.resendOf = options.resendOf;
   if (options?.otpVia) {
     payload.otpVia = options.otpVia;
   }
@@ -327,10 +354,11 @@ export const connectSelect = async (
 };
 
 export const cardRequestOtp = async (
-  profileId: string
+  profileId: string,
+  resendOf?: string
 ): Promise<RequestOtpResult> => {
   return handleRequest<RequestOtpResult>(
-    abdmAxios.post(`/api/abdm/${profileId}/card/request-otp`, {})
+    abdmAxios.post(`/api/abdm/${profileId}/card/request-otp`, { resendOf })
   );
 };
 

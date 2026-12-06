@@ -28,6 +28,8 @@ import {
   getAddressSuggestions,
   setAbhaAddress as setAbhaAddressApi,
   connectMobileSearch,
+  connectAddressSearch,
+  otpDestination,
   connectRequestOtp,
   connectVerify,
   connectSelect,
@@ -60,6 +62,7 @@ type FlowStep =
   | "create_mobile_request"
   | "create_mobile_otp"
   | "create_address"
+  | "address_taken"
   | "create_success"
   | "connect_input"
   | "connect_select"
@@ -91,6 +94,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   // Flow State Variables
   const [choice, setChoice] = useState<"create" | "connect">("create");
   const [txnId, setTxnId] = useState("");
+  const [firstOtpTxnId, setFirstOtpTxnId] = useState("");
+  const [otpMessage, setOtpMessage] = useState("");
+  const [addressLookup, setAddressLookup] = useState<{ address: string; authMethods: OtpChannel[] } | null>(null);
   const [otp, setOtp] = useState("");
 
   // Create Flow state
@@ -103,6 +109,14 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   const [abhaAddressInput, setAbhaAddressInput] = useState("");
   const [createdAbhaNumber, setCreatedAbhaNumber] = useState("");
   const [createdAbhaAddress, setCreatedAbhaAddress] = useState("");
+  const maskedCommunicationMobile = `******${communicationMobile.slice(-4)}`;
+  const customAddress = abhaAddressInput.trim();
+  const addressRules = [
+    { message: "8-18 characters", valid: customAddress.length >= 8 && customAddress.length <= 18 },
+    { message: "Use letters, numbers, dots or underscores", valid: /^[A-Za-z0-9._]+$/.test(customAddress) },
+    { message: "Start and end with a letter or number", valid: /^[A-Za-z0-9](?:.*[A-Za-z0-9])?$/.test(customAddress) },
+  ];
+  const validAddress = addressSuggestions.includes(customAddress) || addressRules.every((rule) => rule.valid);
 
   // Connect Flow state
   const [identifierType, setIdentifierType] = useState<
@@ -112,6 +126,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   const [showConnectAadhaar, setShowConnectAadhaar] = useState(false);
   const [connectConsentChecked, setConnectConsentChecked] = useState(false);
   const [otpVia, setOtpVia] = useState<OtpChannel>("mobile");
+  const availableAddressMethods = addressLookup?.address === identifier.trim() ? addressLookup.authMethods : null;
   const requiresAadhaarConsent = identifierType === "aadhaar" ||
     ((identifierType === "abha-number" || identifierType === "abha-address") && otpVia === "aadhaar");
   const [otpChannelLabel, setOtpChannelLabel] = useState<string>("");
@@ -121,7 +136,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   const [mobileAccounts, setMobileAccounts] = useState<MobileSearchAccount[]>([]);
   const [selectedAccountIndex, setSelectedAccountIndex] = useState<string>("");
   const [legacyAccounts, setLegacyAccounts] = useState<
-    Array<{ abhaNumber: string; name: string; abhaStatus: string }>
+    Array<{ abhaNumber: string; name: string; abhaStatus: string; abhaAddress?: string }>
   >([]);
   const [selectedAbhaNumber, setSelectedAbhaNumber] = useState("");
 
@@ -131,6 +146,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   const resetState = () => {
     setStep("choice");
     setTxnId("");
+    setFirstOtpTxnId("");
+    setOtpMessage("");
+    setAddressLookup(null);
     setOtp("");
     setAadhaar("");
     setShowAadhaar(false);
@@ -180,6 +198,38 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
 
   const handleAbdmError = (err: any, customMessage: string) => {
     const abdmErr = err as AbdmError;
+    if (abdmErr.code === "OTP_METHOD_NOT_OFFERED") {
+      setAddressLookup(null);
+      setStep("connect_input");
+      setInlineError(abdmErr.error || "Search again for the available OTP methods.");
+      return;
+    }
+    if (abdmErr.code === "TRANSACTION_EXPIRED" ||
+        (choice === "create" && /invalid or expired token|unknown or expired creation/i.test(abdmErr.error || ""))) {
+      setTxnId("");
+      setOtp("");
+      otpTimer.reset();
+      setOtpMessage("");
+      const enrolling = step.startsWith("create_") || step === "address_taken";
+      const creationFollowup = enrolling && step !== "create_otp" && step !== "create_input";
+      setStep(enrolling ? "create_input" : "connect_input");
+      setInlineError(creationFollowup
+        ? "Your creation session expired. Start again within the 30-minute transaction window."
+        : "Your session expired. Request a new OTP. OTP transactions are valid for 10 minutes.");
+      return;
+    }
+    if (["create_otp", "create_mobile_otp", "connect_otp"].includes(step)) {
+      setInlineError(abdmErr.error || customMessage);
+      return;
+    }
+    if (abdmErr.httpStatus === 400 && !abdmErr.code && abdmErr.error === "Invalid parameters") {
+      setInlineError(customMessage);
+      return;
+    }
+    if (abdmErr.error?.toLowerCase().includes("loginid") && identifierType === "aadhaar") {
+      setInlineError("Aadhaar Number is not valid");
+      return;
+    }
     setInlineError(formatAbdmErrorMessage(abdmErr, customMessage));
   };
 
@@ -188,6 +238,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     setShowCreateAbhaCta(false);
     setOtp("");
     otpTimer.reset();
+    if (identifierType === "aadhaar") setAadhaar(identifier);
+    if (identifierType === "mobile") setCommunicationMobile(identifier);
+    setConsentChecked(false);
     setChoice("create");
     setStep("create_input");
   };
@@ -224,6 +277,8 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     try {
       const res = await createRequestOtp(profileId, aadhaar);
       setTxnId(res.txnId);
+      setFirstOtpTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       setOtp("");
       otpTimer.reset();
       otpTimer.start();
@@ -263,7 +318,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
       setCreatedAbhaAddress(res.abhaAddress || "");
 
       // If Aadhaar already had an ABHA, it is linked immediately
-      if (res.alreadyExisted || !nextTxnId) {
+      if (!nextTxnId) {
         onSuccess();
         setStep("create_success");
         return;
@@ -310,8 +365,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     setLoading(true);
     setInlineError(null);
     try {
-      const res = await createRequestOtp(profileId, aadhaar);
+      const res = await createRequestOtp(profileId, aadhaar, firstOtpTxnId);
       setTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       setOtp("");
       otpTimer.recordResend();
       toast({
@@ -331,6 +387,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     try {
       const res = await createMobileRequestOtp(profileId, creationTxnId, communicationMobile);
       setTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       otpTimer.reset();
       otpTimer.start();
       setStep("create_mobile_otp");
@@ -385,11 +442,12 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     try {
       const res = await createMobileRequestOtp(profileId, txnId, communicationMobile);
       setTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       setOtp("");
       otpTimer.recordResend();
       toast({
         title: "OTP Resent",
-        description: `A fresh OTP has been sent to ${communicationMobile}.`,
+        description: `A fresh OTP has been sent to ${maskedCommunicationMobile}.`,
       });
     } catch (err) {
       handleAbdmError(err, "Failed to resend mobile OTP.");
@@ -400,8 +458,8 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
 
   const handleSetAbhaAddress = async () => {
     const trimmed = abhaAddressInput.trim();
-    if (!trimmed) {
-      setInlineError("Please select or enter an ABHA address.");
+    if (!validAddress) {
+      setInlineError("Choose a suggestion or enter an address that meets the rules.");
       return;
     }
 
@@ -415,7 +473,15 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     } catch (err: any) {
       const abdmErr = err as AbdmError;
       if (handleAlreadyLinked409(abdmErr)) return;
-      setInlineError(abdmErr.error || "Could not set ABHA address. Please try another.");
+      if (abdmErr.addressExists) {
+        setStep("address_taken");
+        return;
+      }
+      if (abdmErr.code === "TRANSACTION_EXPIRED" || /invalid or expired token|unknown or expired creation/i.test(abdmErr.error || "")) {
+        handleAbdmError(err, "Your session expired, start again.");
+      } else {
+        setInlineError(abdmErr.error || "Could not set ABHA address. Please try another.");
+      }
     } finally {
       setLoading(false);
     }
@@ -451,7 +517,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
       }
     }
 
-    if (requiresAadhaarConsent && !connectConsentChecked) {
+    if (requiresAadhaarConsent && (identifierType !== "abha-address" || availableAddressMethods) && !connectConsentChecked) {
       setInlineError("You must agree to the consent terms to proceed.");
       return;
     }
@@ -479,6 +545,20 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
         return;
       }
 
+      if (identifierType === "abha-address" && availableAddressMethods && !availableAddressMethods.includes(otpVia)) {
+        setInlineError("Choose an available OTP method.");
+        return;
+      }
+      if (identifierType === "abha-address" && !availableAddressMethods) {
+        const result = await connectAddressSearch(profileId, trimmed);
+        const authMethods = result.authMethods.filter((method) => method === "mobile" || method === "aadhaar");
+        setAddressLookup({ address: trimmed, authMethods });
+        setConnectConsentChecked(false);
+        if (authMethods.length) setOtpVia(authMethods[0]);
+        else setInlineError("No OTP methods are available for this ABHA address.");
+        return;
+      }
+
       // W3 & W4: ABHA Number and ABHA Address support otpVia
       const options =
         identifierType === "abha-number" || identifierType === "abha-address"
@@ -492,6 +572,8 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
         options
       );
       setTxnId(res.txnId);
+      setFirstOtpTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       setOtpChannelLabel(res.channel || (options?.otpVia ?? ""));
       setOtp("");
       otpTimer.reset();
@@ -502,9 +584,12 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
       if (
         identifierType === "aadhaar" &&
         (abdmErr.code === "NO_ACTIVE_ABHA" ||
-          abdmErr.httpStatus === 404 ||
+          abdmErr.code === "ABDM-1114" ||
           (abdmErr.error || "").toLowerCase().includes("not found"))
       ) {
+        setShowCreateAbhaCta(true);
+      }
+      if (abdmErr.code === "ABDM-1114" && identifierType === "mobile") {
         setShowCreateAbhaCta(true);
       }
       handleAbdmError(err, "Failed to request verification OTP.");
@@ -527,6 +612,8 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
       });
       setSearchTxnId("");
       setTxnId(res.txnId);
+      setFirstOtpTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       setOtpChannelLabel(res.channel || "mobile");
       setOtp("");
       otpTimer.reset();
@@ -571,16 +658,16 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
       if (handleAlreadyLinked409(abdmErr)) return;
 
       setOtp("");
-      if (abdmErr.httpStatus === 422) {
+      if (abdmErr.code === "ABDM-1114" || abdmErr.code === "NO_ACTIVE_ABHA") {
+        setInlineError(abdmErr.error || "No ABHA was found.");
+        setShowCreateAbhaCta(true);
+      } else if (abdmErr.httpStatus === 422) {
         setInlineError(abdmErr.error || "Invalid OTP. Please enter a valid OTP.");
       } else if (
         abdmErr.httpStatus === 400 &&
         (abdmErr.code === "OTP_FAILED" || abdmErr.code === "ABDM-1017")
       ) {
         setInlineError(abdmErr.error || "OTP has expired. Request a new code.");
-      } else if (abdmErr.httpStatus === 409 && abdmErr.code === "NO_ACTIVE_ABHA") {
-        setInlineError(abdmErr.error || "No active ABHA accounts were found for this identifier.");
-        setShowCreateAbhaCta(true);
       } else {
         handleAbdmError(err, "Verification failed.");
       }
@@ -614,10 +701,11 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
           profileId,
           identifierType,
           identifier.trim(),
-          identifierType === "abha-number" || identifierType === "abha-address" ? { otpVia } : undefined
+          { resendOf: firstOtpTxnId, ...(identifierType === "aadhaar" ? {} : { otpVia }) }
         );
       }
       setTxnId(res.txnId);
+      setOtpMessage(otpDestination(res));
       setOtpChannelLabel(res.channel || otpChannelLabel);
       setOtp("");
       otpTimer.recordResend();
@@ -666,10 +754,11 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   const profileYob = profileDob ? new Date(profileDob).getFullYear() : null;
 
   const renderResendButton = (onResend: () => void) => (
-    <div className="flex items-center gap-2">
+    <div className="flex flex-wrap items-center justify-end gap-2">
+      <span className="text-xs text-slate-600">{otpTimer.maxResends - otpTimer.resendCount} resends left</span>
       {otpTimer.hasReachedLimit ? (
         <span className="text-[10px] font-semibold text-rose-600">
-          Maximum OTP resend attempts reached. Please try again later.
+          Maximum OTP resend attempts reached. Please try again after 30 mins
         </span>
       ) : (
         <button
@@ -738,6 +827,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
             {step === "create_otp" && "Verify Aadhaar OTP"}
             {step === "create_mobile_request" && "Send Communication Mobile OTP"}
             {step === "create_mobile_otp" && "Verify Communication Mobile"}
+            {step === "address_taken" && "ABHA address already exists."}
             {step === "create_address" && "Choose Your ABHA Address"}
             {step === "create_success" && "ABHA Created & Linked"}
             {step === "connect_input" && "Connect Existing ABHA"}
@@ -753,7 +843,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
             {step === "create_otp" &&
               "Enter the 6-digit verification code sent to your Aadhaar-linked mobile."}
             {step === "create_mobile_otp" &&
-              `Enter the 6-digit OTP sent to your communication mobile (${communicationMobile}).`}
+              `Enter the 6-digit OTP sent to your communication mobile (${maskedCommunicationMobile}).`}
             {step === "create_address" &&
               "Pick a suggested ABHA address or create your own."}
             {step === "create_success" &&
@@ -769,6 +859,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
             {step === "already_linked" &&
               "This ABHA profile is already linked to HMIS Beneficiary ID."}
           </DialogDescription>
+          {otpMessage && ["create_otp", "create_mobile_otp", "connect_otp"].includes(step) && (
+            <p role="status" className="text-center text-sm text-slate-600">{otpMessage}</p>
+          )}
         </DialogHeader>
 
         {/* Global Inline Error Banner */}
@@ -856,8 +949,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                     maxLength={12}
                     value={aadhaar}
                     onChange={(e) => {
-                      setAadhaar(e.target.value.replace(/\D/g, "").slice(0, 12));
-                      setInlineError(null);
+                      const value = e.target.value;
+                      setAadhaar(value.replace(/\D/g, "").slice(0, 12));
+                      setInlineError(value && !/^\d{12}$/.test(value) ? "Aadhaar Number is not valid" : null);
                     }}
                     className="rounded-xl border border-slate-200 text-sm tracking-widest text-center pr-10"
                   />
@@ -1026,9 +1120,13 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                   }}
                   className="rounded-xl border border-slate-200 text-sm"
                 />
-                <p className="text-[10px] text-slate-400 leading-normal">
-                  Rules: 8–18 characters, alphanumeric with dot (.) or underscore (_), cannot start or end with a dot or underscore.
-                </p>
+                <ul aria-label="Custom address rules" className="space-y-1 text-xs">
+                  {addressRules.map(({ message, valid }) => (
+                    <li key={message} className={valid ? "text-emerald-700" : "text-rose-700"}>
+                      {valid ? "Met" : "Required"} · {message}
+                    </li>
+                  ))}
+                </ul>
               </div>
             </div>
           )}
@@ -1171,8 +1269,16 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                       } else if (identifierType === "mobile") {
                         val = val.replace(/\D/g, "").slice(0, 10);
                       }
+                      if (identifierType === "abha-address") {
+                        setAddressLookup(null);
+                        setConnectConsentChecked(false);
+                      }
                       setIdentifier(val);
-                      setInlineError(null);
+                      setInlineError(
+                        identifierType === "aadhaar" && e.target.value && !/^\d{12}$/.test(e.target.value)
+                          ? "Aadhaar Number is not valid"
+                          : null
+                      );
                       setShowCreateAbhaCta(false);
                     }}
                     className="rounded-xl border border-slate-200 text-sm text-center"
@@ -1195,10 +1301,11 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
               </div>
 
               {/* W3 & W4: OTP Channel Choice for ABHA Number and ABHA Address */}
-              {(identifierType === "abha-number" || identifierType === "abha-address") && (
+              {(identifierType === "abha-number" || (identifierType === "abha-address" && !!availableAddressMethods?.length)) && (
                 <div className="space-y-1.5">
                   <Label className="text-xs font-bold text-slate-700">Receive OTP Via *</Label>
                   <div className="grid grid-cols-2 gap-2">
+                    {(identifierType === "abha-number" || availableAddressMethods?.includes("mobile")) && (
                     <Button
                       type="button"
                       disabled={loading}
@@ -1212,6 +1319,8 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                     >
                       Mobile OTP
                     </Button>
+                    )}
+                    {(identifierType === "abha-number" || availableAddressMethods?.includes("aadhaar")) && (
                     <Button
                       type="button"
                       disabled={loading}
@@ -1225,12 +1334,13 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                     >
                       Aadhaar OTP
                     </Button>
+                    )}
                   </div>
                 </div>
               )}
 
               {/* W7: Consent checkbox before Aadhaar login (VRFY_ABHA_401) */}
-              {requiresAadhaarConsent && (
+              {requiresAadhaarConsent && (identifierType !== "abha-address" || !!availableAddressMethods?.length) && (
                 <div className="flex items-start gap-3 p-3 bg-slate-50 border border-slate-100 rounded-xl">
                   <Checkbox
                     id="connect-consent"
@@ -1282,6 +1392,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                             </span>
                             <span className="text-slate-400 block mt-0.5 font-mono">
                               ABHA: {formatAbhaDisplay(acc.abhaNumber)}
+                              {acc.abhaAddress && <span className="block">{acc.abhaAddress}</span>}
                             </span>
                           </div>
                           {selected && <CheckCircle2 className="h-4.5 w-4.5 text-[#2563eb]" />}
@@ -1307,6 +1418,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
                           </span>
                           <span className="text-slate-400 block mt-0.5 font-mono">
                             ABHA: {formatAbhaDisplay(acc.abhaNumber)}
+                              {acc.abhaAddress && <span className="block">{acc.abhaAddress}</span>}
                           </span>
                         </div>
                         {selectedAbhaNumber === acc.abhaNumber && (
@@ -1477,7 +1589,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
           {step === "create_otp" && (
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || otp.length !== 6}
               onClick={handleCreateVerify}
               className="bg-[#2563eb] hover:bg-[#2563eb]/90 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >
@@ -1495,7 +1607,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
           {step === "create_mobile_otp" && (
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || otp.length !== 6}
               onClick={handleCreateMobileVerify}
               className="bg-[#2563eb] hover:bg-[#2563eb]/90 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >
@@ -1504,10 +1616,27 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
             </Button>
           )}
 
+          {(step === "create_address" || step === "address_taken") && createdAbhaAddress && (
+            <Button type="button" variant="outline" disabled={loading} onClick={() => {
+              onSuccess();
+              setStep("create_success");
+            }}>
+              Use existing address
+            </Button>
+          )}
+          {step === "address_taken" && (
+            <Button type="button" onClick={() => {
+              setAbhaAddressInput("");
+              setStep("create_address");
+            }}>
+              Create a new address
+            </Button>
+          )}
+
           {step === "create_address" && (
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || !validAddress}
               onClick={handleSetAbhaAddress}
               className="bg-[#2563eb] hover:bg-[#2563eb]/90 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >
@@ -1519,12 +1648,12 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
           {step === "connect_input" && (
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || (identifierType === "abha-address" && availableAddressMethods?.length === 0) || (identifierType === "abha-number" && identifier.replace(/\D/g, "").length !== 14)}
               onClick={handleConnectSubmitInput}
               className="bg-[#2563eb] hover:bg-[#2563eb]/90 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >
               {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
-              {identifierType === "mobile" ? "Search ABHA" : "Request OTP"}
+              {identifierType === "mobile" || (identifierType === "abha-address" && !availableAddressMethods) ? "Search ABHA" : "Request OTP"}
             </Button>
           )}
 
@@ -1547,7 +1676,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
           {step === "connect_otp" && (
             <Button
               type="button"
-              disabled={loading}
+              disabled={loading || otp.length !== 6}
               onClick={handleConnectVerify}
               className="bg-[#2563eb] hover:bg-[#2563eb]/90 text-white font-bold rounded-xl flex items-center justify-center gap-1.5 w-full sm:w-auto"
             >

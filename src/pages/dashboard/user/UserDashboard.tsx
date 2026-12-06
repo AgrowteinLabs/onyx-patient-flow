@@ -37,7 +37,7 @@ import { listReportsByProfile } from "@/services/report.service";
 import { listSessions, Session } from "@/services/session.service";
 import { getBookingLifecycle } from "@/utils/booking-lifecycle";
 import { presenceService } from "@/services/presence.service";
-import { openPrescriptionPdf } from "@/utils/prescriptionPdf";
+import { openPatientPrescriptionPdf } from "@/utils/prescriptionPdf";
 import { useToast } from "@/hooks/use-toast";
 
 const UserDashboard = () => {
@@ -315,9 +315,9 @@ const UserDashboard = () => {
   const reportsCount = reports.filter(Boolean).length;
 
   // Open official prescription printable PDF
-  const handleOpenRxPdf = (rx: any) => {
+  const handleOpenRxPdf = async (rx: any) => {
     try {
-      openPrescriptionPdf(rx.raw || rx, true);
+      await openPatientPrescriptionPdf({ ...(rx.raw || rx), profileId: rx.booking ? getBookingProfileId(rx.booking) : undefined }, true);
     } catch (err) {
       console.warn("Could not open prescription PDF directly:", err);
       toast({

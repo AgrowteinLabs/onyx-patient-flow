@@ -12,7 +12,7 @@ export interface Booking {
   };
   slot: string;
   status: string;
-  profileId?: string;
+  profileId?: string | { _id?: string; id?: string };
   createdAt?: string;
   [key: string]: any;
 }

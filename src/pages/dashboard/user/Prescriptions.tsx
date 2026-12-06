@@ -20,7 +20,7 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { listBookings, getPrescription, Booking } from "@/services/booking.service";
 import { useNavigate } from "react-router-dom";
-import { openPrescriptionPdf } from "@/utils/prescriptionPdf";
+import { openPatientPrescriptionPdf } from "@/utils/prescriptionPdf";
 
 export interface MedicationItem {
   name: string;
@@ -40,6 +40,7 @@ export interface DoctorDigitalSignature {
 export interface PrescriptionRecord {
   id: string;
   bookingId: string;
+  profileId?: string;
   doctorName: string;
   doctorSpecialty?: string;
   diagnosis?: string;
@@ -96,6 +97,7 @@ const Prescriptions = () => {
             const record: PrescriptionRecord = {
               id: rxData._id || rxData.id || `rx-${bookingId}`,
               bookingId,
+              profileId: typeof b.profileId === "string" ? b.profileId : b.profileId?._id || b.profileId?.id,
               doctorName: rxData.doctorDigitalSignature?.doctorName || b.doctorId?.name || "Consulting Specialist",
               doctorSpecialty: b.doctorId?.specialty || "General Medicine",
               diagnosis: rxData.diagnosis || "Clinical Diagnosis",
@@ -173,7 +175,7 @@ const Prescriptions = () => {
       title: "Preparing Official Prescription PDF",
       description: `Opening printable PDF for Dr. ${p.doctorName}'s prescription...`
     });
-    openPrescriptionPdf(p, true);
+    void openPatientPrescriptionPdf(p, true);
   };
 
   const active = prescriptions.filter(p => p.status === "active");

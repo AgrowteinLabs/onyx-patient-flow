@@ -1,8 +1,17 @@
+import { formatAbhaDisplay } from "@/services/abdm.service";
+import { viewProfile } from "@/services/profile.service";
+
 export interface PrescriptionPdfData {
   id?: string | number;
   _id?: string | number;
   patient?: string;
   patientName?: string;
+  profileId?: string;
+  patientAge?: number;
+  patientGender?: string;
+  patientMobile?: string;
+  abhaNumber?: string;
+  abhaAddress?: string;
   avatar?: string;
   doctorName?: string;
   doctorSpecialty?: string;
@@ -31,8 +40,38 @@ export interface PrescriptionPdfData {
   };
 }
 
-export function openPrescriptionPdf(rx: PrescriptionPdfData, autoPrint = true): Window | null {
-  const patient = rx.patient || rx.patientName || "Patient";
+// Resolve only the profile attached to this booking, since another family profile can be active.
+export async function openPatientPrescriptionPdf(rx: PrescriptionPdfData, autoPrint = true) {
+  const printWindow = window.open("", "_blank");
+  if (!printWindow) return openPrescriptionPdf(rx, autoPrint, null);
+  const profile = rx.profileId ? await viewProfile(rx.profileId).catch(() => null) : null;
+  return openPrescriptionPdf({
+    ...rx,
+    patient: rx.patient || rx.patientName || profile?.name,
+    patientAge: rx.patientAge ?? profile?.age,
+    patientGender: rx.patientGender || profile?.gender,
+    patientMobile: rx.patientMobile || profile?.phone_number?.join(" "),
+    abhaNumber: rx.abhaNumber || profile?.abhaNumber,
+    abhaAddress: rx.abhaAddress || profile?.abhaAddress,
+  }, autoPrint, printWindow);
+}
+
+function escapeHtml(value: string | number) {
+  return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;").replace(/'/g, "&#39;");
+}
+
+export function openPrescriptionPdf(rx: PrescriptionPdfData, autoPrint = true, printWindow = window.open("", "_blank")): Window | null {
+  const patient = escapeHtml(rx.patient || rx.patientName || "Patient");
+  const patientDetails = [
+    ["Age", rx.patientAge],
+    ["Gender", rx.patientGender],
+    ["Mobile", rx.patientMobile],
+    ["ABHA number", formatAbhaDisplay(rx.abhaNumber)],
+    ["ABHA address", rx.abhaAddress],
+  ].filter(([, value]) => value != null && value !== "")
+    .map(([label, value]) => `<p>${label} <strong>${escapeHtml(value!)}</strong></p>`)
+    .join("");
   const doctor = rx.doctorName || "Dr. Medical Specialist";
   const specialty = rx.doctorSpecialty || "Telemedicine Specialist & General Medicine";
   const regNo = rx.registrationNumber || rx.doctorDigitalSignature?.registrationNumber || "MCI/NMC-48921-DL";
@@ -66,7 +105,6 @@ export function openPrescriptionPdf(rx: PrescriptionPdfData, autoPrint = true): 
     </tr>
   `).join("");
 
-  const printWindow = window.open("", "_blank");
   if (!printWindow) {
     alert("Pop-up blocked. Please enable pop-ups for this site to view and download your prescription PDF.");
     return null;
@@ -318,6 +356,7 @@ export function openPrescriptionPdf(rx: PrescriptionPdfData, autoPrint = true): 
       <div class="meta-group">
         <h4>Patient Information</h4>
         <p style="font-size: 15px; font-weight: 800; color: #14213D;">${patient}</p>
+        ${patientDetails}
         <p style="font-size: 12px; color: #64748b;">Consultation Mode: <strong>Telehealth Video Consult</strong></p>
         <p style="font-size: 12px; color: #64748b;">Primary Diagnosis: <strong style="color: #0f172a;">${diagnosis}</strong></p>
       </div>

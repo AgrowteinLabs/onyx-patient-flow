@@ -51,7 +51,6 @@ export const refreshAuthToken = async (): Promise<string> => {
 
   isRefreshing = true;
   try {
-    console.log("🔁 Requesting new access token from /api/auth/issue-token…");
 
     const response = await axios.get(`${API_BASE_URL}/api/auth/issue-token`, {
       headers: {
@@ -71,10 +70,8 @@ export const refreshAuthToken = async (): Promise<string> => {
     setRefreshToken(newRefresh);
 
     onRefreshed(newToken);
-    console.log("✅ Token refreshed successfully");
     return newToken;
   } catch (err) {
-    console.error("❌ Failed to refresh token:", err);
     clearAuthToken();
     window.location.href = "/login";
     throw err;
@@ -90,7 +87,7 @@ export const apiRequest = async <T = any>(
   endpoint: string,
   config: ApiRequestConfig = {}
 ): Promise<T> => {
-  const { requiresAuth = true, silent = false, headers = {}, ...restConfig } = config;
+  const { requiresAuth = true, silent: _silent, headers = {}, ...restConfig } = config;
   const token = getAuthToken();
 
   const activeBaseUrl = restConfig.baseURL || localStorage.getItem("apiBaseUrl") || API_BASE_URL;
@@ -111,45 +108,14 @@ export const apiRequest = async <T = any>(
     },
   };
 
-  /* ----------------------- 🧭 LOG OUTGOING ----------------------- */
-  console.groupCollapsed(
-    `%c🌍 [API REQUEST] ${requestConfig.method?.toUpperCase()} ${activeBaseUrl}${endpoint}`,
-    "color:#0070f3;font-weight:bold;"
-  );
-  console.log("Headers:", requestConfig.headers);
-  console.log("Data:", requestConfig.data);
-  console.groupEnd();
-
   try {
     const response: AxiosResponse<T> = await axios(requestConfig);
-
-    /* ----------------------- ✅ LOG SUCCESS ----------------------- */
-    console.groupCollapsed(
-      `%c✅ [API RESPONSE] ${requestConfig.method?.toUpperCase()} ${endpoint}`,
-      "color:green;font-weight:bold;"
-    );
-    console.log("Status:", response.status);
-    console.log("Data:", response.data);
-    console.groupEnd();
-
     return response.data;
   } catch (error: any) {
     if (axios.isAxiosError(error)) {
       const status = error.response?.status;
       const data = error.response?.data;
       const message = (typeof data?.error === "string" ? data.error : null) || data?.message || error.message;
-
-      const isSuppressed = silent && (status === 404 || status === 401 || status === 403);
-      if (!isSuppressed) {
-        console.groupCollapsed(
-          `%c❌ [API ERROR] ${requestConfig.method?.toUpperCase()} ${endpoint}`,
-          "color:red;font-weight:bold;"
-        );
-        console.log("Status:", status);
-        console.log("Message:", message);
-        console.log("Response Data:", data);
-        console.groupEnd();
-      }
 
       /* 401 Handling → refresh token flow */
       if (status === 401 && requiresAuth) {
@@ -161,7 +127,6 @@ export const apiRequest = async <T = any>(
             ...requestConfig.headers,
             Authorization: `Bearer ${newToken}`,
           };
-          console.log("🔄 Retrying request with new access token…");
           const retryResponse: AxiosResponse<T> = await axios(requestConfig);
           return retryResponse.data;
         } catch {
@@ -170,14 +135,12 @@ export const apiRequest = async <T = any>(
       }
 
       if (error.code === "ERR_NETWORK") {
-        console.error("🌐 Network Error — likely CORS or invalid URL.");
         throw new Error("Network error. Please check server connection.");
       }
 
       throw new Error(message);
     }
 
-    console.error("💥 Unexpected error:", error);
     throw error;
   }
 };
