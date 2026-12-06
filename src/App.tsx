@@ -71,11 +71,14 @@ const AutoRedirect = () => {
       role = role.replace(/_/g, "-").toLowerCase();
       localStorage.setItem("userRole", role);
 
-      const targetRole = (role === "executive" || role === "executive-admin") ? "user" : role;
-
       const homeRoutes = ["/", "/login", "/signup"];
-      if (homeRoutes.includes(location.pathname)) {
-        navigate(`/dashboard/${targetRole}`);
+      const nonUserDashboardRoute =
+        location.pathname.startsWith("/dashboard/") &&
+        location.pathname !== "/dashboard/user" &&
+        !location.pathname.startsWith("/dashboard/user/");
+
+      if (homeRoutes.includes(location.pathname) || nonUserDashboardRoute) {
+        navigate("/dashboard/user", { replace: true });
       }
     }
   }, [navigate, location.pathname]);
@@ -120,7 +123,23 @@ const App = () => (
           {/* =======================
               USER (PATIENT) ROUTES
           ======================== */}
-          <Route element={<ProtectedRoute allowedRoles={["user", "executive", "executive-admin"]} />}>
+          <Route
+            element={
+              <ProtectedRoute
+                allowedRoles={[
+                  "user",
+                  "executive",
+                  "executive-admin",
+                  "super-admin",
+                  "cluster-head",
+                  "user-head",
+                  "nurse",
+                  "technician",
+                  "doctor",
+                ]}
+              />
+            }
+          >
             <Route path="/dashboard/user" element={<UserDashboard />}>
               <Route index element={<Appointments />} />
               <Route path="profiles" element={<Profiles />} />

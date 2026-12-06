@@ -162,8 +162,12 @@ const LoginPage = () => {
         throw new Error("Invalid credentials or empty response from server.");
       }
 
-      // ✅ Normalize role: convert underscores to hyphens
-      const normalizedRole = (response.role || mode).replace(/_/g, "-");
+      // ✅ Normalize role: convert underscores to hyphens and lowercase
+      const normalizedRole = (
+        response.role || (mode === "patient" ? "user" : mode)
+      )
+        .replace(/_/g, "-")
+        .toLowerCase();
 
       // ✅ Store tokens and user info
       localStorage.setItem("authToken", response.accessToken || response.token);
@@ -196,8 +200,7 @@ const LoginPage = () => {
         description: "Login successful, redirecting to your dashboard...",
       });
 
-      const targetRole = (normalizedRole === "executive" || normalizedRole === "executive-admin") ? "user" : normalizedRole;
-      navigate(`/dashboard/${targetRole}`, { replace: true });
+      navigate("/dashboard/user", { replace: true });
     } catch (error: any) {
       console.error("❌ Verification Error:", error);
       toast({
