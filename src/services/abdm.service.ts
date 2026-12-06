@@ -24,6 +24,28 @@ abdmAxios.interceptors.response.use(undefined, async (error) => {
   return abdmAxios.request(config);
 });
 
+const evidenceKey = "onyx.abdm.sandbox.requests";
+
+function recordRequestEvidence(response: import("axios").AxiosResponse | undefined) {
+  const requestId = response?.headers["x-abdm-request-id"];
+  const route = response?.config.url?.split("?")[0]
+    .replace(/^\/api\/abdm\/(?!returning-patient\/)[^/]+/, "/api/abdm/:profileId");
+  if (!response || !requestId || !route || new URL(API_BASE_URL).hostname !== "dev-api.onyxhealthplus.com") return;
+
+  try {
+    const existing = JSON.parse(sessionStorage.getItem(evidenceKey) || "[]");
+    const entries = Array.isArray(existing) ? existing.slice(-99) : [];
+    sessionStorage.setItem(evidenceKey, JSON.stringify([...entries, {
+      requestId,
+      route,
+      status: response.status,
+      time: new Date().toISOString(),
+    }]));
+  } catch {
+    // Evidence storage must not interrupt verification when the browser blocks storage.
+  }
+}
+
 export interface AbdmAlreadyLinkedData {
   abhaNumberMasked?: string;
   existingPatientCode?: string | null;
@@ -46,7 +68,28 @@ export interface RequestOtpResult {
   kycVerified?: boolean;
 }
 
-export interface CreateVerifyResult {
+export interface VerifiedAbhaProfile {
+  name?: string;
+  gender?: string;
+  dateOfBirth?: string;
+  yearOfBirth?: string;
+  mobile?: string;
+  mobileMasked?: string;
+  email?: string | null;
+  address?: string;
+  district?: string;
+  state?: string;
+  pincode?: string;
+  locked?: string[];
+  editable?: string[];
+}
+
+export interface VerifiedAbhaDetails {
+  profile?: VerifiedAbhaProfile;
+  mobileUpdate?: { offered: boolean; reason?: string };
+}
+
+export interface CreateVerifyResult extends VerifiedAbhaDetails {
   txnId?: string;
   abhaNumber: string;
   abhaAddress: string;
@@ -55,10 +98,6 @@ export interface CreateVerifyResult {
   isNew?: boolean;
   mobile?: string;
   aadhaarMobile?: string;
-}
-
-export interface CreateMobileRequestOtpResult {
-  txnId: string;
 }
 
 export interface CreateMobileVerifyResult {
@@ -84,13 +123,13 @@ export interface MobileSearchAccount {
 }
 
 export interface MobileSearchResult {
-  txnId: string;
+  txnId: string | null;
   accounts: MobileSearchAccount[];
   noAbha: boolean;
   message?: string;
 }
 
-export interface ConnectVerifyResult {
+export interface ConnectVerifyResult extends VerifiedAbhaDetails {
   abhaNumber?: string;
   abhaAddress?: string;
   abhaStatus?: "LINKED" | "DEACTIVATED" | "NONE";
@@ -104,7 +143,7 @@ export interface ConnectVerifyResult {
   }>;
 }
 
-export interface ConnectSelectResult {
+export interface ConnectSelectResult extends VerifiedAbhaDetails {
   abhaNumber: string;
   abhaAddress: string;
   abhaStatus: "LINKED";
@@ -192,6 +231,7 @@ export function formatAbdmErrorMessage(err: Partial<AbdmError> | undefined, fall
 async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
   try {
     const response = await requestPromise;
+    recordRequestEvidence(response);
     const body = response.data;
 
     if (body && body.status === "fail") {
@@ -211,6 +251,7 @@ async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
     }
     if (axios.isAxiosError(err)) {
       const response = err.response;
+      recordRequestEvidence(response);
       const status = response?.status || 500;
       const responseData = response?.data;
 
@@ -234,10 +275,19 @@ async function handleRequest<T>(requestPromise: Promise<any>): Promise<T> {
 export const createRequestOtp = async (
   profileId: string,
   aadhaar: string,
-  resendOf?: string
+  options: { acceptedConsent: true } | { resendOf: string }
 ): Promise<RequestOtpResult> => {
+  const details = "resendOf" in options ? { resendOf: options.resendOf } : {
+    consent: {
+      code: "abha-enrollment",
+      version: "1.4",
+      declarations: [true, false, true, true, true],
+      operatorConfirmed: true,
+      beneficiaryConfirmed: true,
+    },
+  };
   return handleRequest<RequestOtpResult>(
-    abdmAxios.post(`/api/abdm/${profileId}/create/request-otp`, { aadhaar, resendOf })
+    abdmAxios.post(`/api/abdm/${profileId}/create/request-otp`, { aadhaar, ...details })
   );
 };
 
@@ -256,8 +306,8 @@ export const createMobileRequestOtp = async (
   profileId: string,
   txnId: string,
   mobile: string
-): Promise<CreateMobileRequestOtpResult> => {
-  return handleRequest<CreateMobileRequestOtpResult>(
+): Promise<RequestOtpResult> => {
+  return handleRequest<RequestOtpResult>(
     abdmAxios.post(`/api/abdm/${profileId}/create/mobile/request-otp`, { txnId, mobile })
   );
 };
@@ -299,7 +349,9 @@ export const connectAddressSearch = (profileId: string, abhaAddress: string) =>
   );
 
 export function otpDestination(result: RequestOtpResult): string {
-  return result.message || (result.maskedMobile ? `OTP sent to ${result.maskedMobile}` : "");
+  if (!result.maskedMobile) return result.message || "";
+  if (result.message?.includes(result.maskedMobile)) return result.message;
+  return [result.message, `OTP destination ${result.maskedMobile}`].filter(Boolean).join(" ");
 }
 
 export const connectMobileSearch = async (
@@ -371,6 +423,16 @@ export const cardVerify = async (
     abdmAxios.post(`/api/abdm/${profileId}/card/verify`, { txnId, otp })
   );
 };
+
+export const requestAbhaMobileUpdateOtp = (profileId: string, mobile: string) =>
+  handleRequest<RequestOtpResult>(
+    abdmAxios.post(`/api/abdm/${profileId}/profile/mobile/request-otp`, { mobile })
+  );
+
+export const verifyAbhaMobileUpdate = (profileId: string, txnId: string, otp: string) =>
+  handleRequest<{ updated: boolean; profile?: VerifiedAbhaProfile }>(
+    abdmAxios.post(`/api/abdm/${profileId}/profile/mobile/verify`, { txnId, otp })
+  );
 
 export const unlinkAbha = async (
   profileId: string

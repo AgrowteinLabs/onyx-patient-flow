@@ -10,7 +10,6 @@ import {
   cardRequestOtp,
   cardVerify,
   otpDestination,
-  formatAbdmErrorMessage,
   AbdmError
 } from "@/services/abdm.service";
 
@@ -95,7 +94,7 @@ export const AbdmCardDialog: React.FC<AbdmCardDialogProps> = ({
         setOtpSent(false);
         setInlineError(abdmErr.error || "Card OTPs are valid for 10 minutes. Request a new code.");
       } else {
-        setInlineError(formatAbdmErrorMessage(abdmErr, "Failed to trigger re-authentication OTP."));
+        setInlineError(abdmErr.error || "Failed to trigger re-authentication OTP.");
       }
     } finally {
       setLoading(false);
