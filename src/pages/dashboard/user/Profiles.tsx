@@ -5,6 +5,16 @@ import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from "@/components/ui/dialog";
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { 
@@ -36,6 +46,11 @@ const Profiles = () => {
   const [openDialog, setOpenDialog] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{
+    type: "unlink-abha" | "delete-profile";
+    profileId: string;
+  } | null>(null);
+  const [confirmLoading, setConfirmLoading] = useState(false);
 
   // ABDM States
   const [abdmFlowOpen, setAbdmFlowOpen] = useState(false);
@@ -88,18 +103,8 @@ const Profiles = () => {
     loadProfiles();
   }, [loadProfiles]);
 
-  const handleUnlinkAbha = async (profileId: string) => {
-    if (!window.confirm("Are you sure you want to remove this ABHA link? This only unlinks it from Onyx; your national ABHA account will remain active.")) {
-      return;
-    }
-    try {
-      await unlinkAbha(profileId);
-      toast({ title: "ABHA unlinked successfully" });
-      loadProfiles();
-    } catch (err) {
-      console.error(err);
-      toast({ title: "Failed to unlink ABHA", variant: "destructive" });
-    }
+  const handleUnlinkAbha = (profileId: string) => {
+    setConfirmAction({ type: "unlink-abha", profileId });
   };
 
   const handleOpenCreate = () => {
@@ -202,19 +207,36 @@ const Profiles = () => {
     }
   };
 
-  const handleDelete = async (id: string) => {
-    if (!window.confirm("Are you sure you want to delete this profile?")) return;
+  const handleDelete = (id: string) => {
+    setConfirmAction({ type: "delete-profile", profileId: id });
+  };
+
+  const handleConfirmAction = async () => {
+    if (!confirmAction) return;
+    const { type, profileId } = confirmAction;
+    setConfirmLoading(true);
     try {
-      await deleteProfile(id);
-      toast({ title: "Profile deleted successfully" });
-      if (selectedProfileId === id) {
-        localStorage.removeItem("selectedProfileId");
-        setSelectedProfileId(null);
+      if (type === "unlink-abha") {
+        await unlinkAbha(profileId);
+        toast({ title: "ABHA unlinked successfully" });
+      } else {
+        await deleteProfile(profileId);
+        toast({ title: "Profile deleted successfully" });
+        if (selectedProfileId === profileId) {
+          localStorage.removeItem("selectedProfileId");
+          setSelectedProfileId(null);
+        }
       }
+      setConfirmAction(null);
       loadProfiles();
     } catch (err) {
       console.error(err);
-      toast({ title: "Failed to delete profile", variant: "destructive" });
+      toast({
+        title: type === "unlink-abha" ? "Failed to unlink ABHA" : "Failed to delete profile",
+        variant: "destructive",
+      });
+    } finally {
+      setConfirmLoading(false);
     }
   };
 
@@ -651,6 +673,45 @@ const Profiles = () => {
           />
         </>
       )}
+
+      <AlertDialog
+        open={Boolean(confirmAction)}
+        onOpenChange={(open) => {
+          if (!open && !confirmLoading) setConfirmAction(null);
+        }}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              {confirmAction?.type === "unlink-abha"
+                ? "Remove ABHA Link?"
+                : "Delete Profile?"}
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {confirmAction?.type === "unlink-abha"
+                ? "Are you sure you want to remove this ABHA link? This only unlinks it from Onyx; your national ABHA account will remain active."
+                : "Are you sure you want to delete this profile? This action cannot be undone."}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={confirmLoading}>Cancel</AlertDialogCancel>
+            <AlertDialogAction
+              disabled={confirmLoading}
+              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={(e) => {
+                e.preventDefault();
+                handleConfirmAction();
+              }}
+            >
+              {confirmLoading
+                ? "Processing..."
+                : confirmAction?.type === "unlink-abha"
+                ? "Remove Link"
+                : "Delete Profile"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
 
     </div>
   );

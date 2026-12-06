@@ -1,3 +1,4 @@
+import { toast } from "sonner";
 import { formatAbhaDisplay } from "@/services/abdm.service";
 import { viewProfile } from "@/services/profile.service";
 
@@ -106,7 +107,9 @@ export function openPrescriptionPdf(rx: PrescriptionPdfData, autoPrint = true, p
   `).join("");
 
   if (!printWindow) {
-    alert("Pop-up blocked. Please enable pop-ups for this site to view and download your prescription PDF.");
+    toast.error("Pop-up blocked", {
+      description: "Please enable pop-ups for this site to view and download your prescription PDF.",
+    });
     return null;
   }
 
