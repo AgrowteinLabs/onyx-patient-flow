@@ -35,6 +35,7 @@ import {
   requestAbhaMobileUpdateOtp,
   verifyAbhaMobileUpdate,
   VerifiedAbhaDetails,
+  VerifiedAbhaProfile,
   connectRequestOtp,
   connectVerify,
   connectSelect,
@@ -56,6 +57,7 @@ interface AbdmFlowDialogProps {
   profileGender?: string;
   profileDob?: string;
   onSuccess: () => void;
+  onVerifiedProfile?: (profileId: string, profile: VerifiedAbhaProfile) => void;
   onSwitchProfileByCode?: (patientCode: string) => void;
   onOpenCard?: () => void;
 }
@@ -86,6 +88,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   profileGender,
   profileDob,
   onSuccess,
+  onVerifiedProfile,
   onSwitchProfileByCode,
   onOpenCard,
 }) => {
@@ -208,6 +211,7 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
   };
 
   const rememberVerifiedDetails = (details: VerifiedAbhaDetails) => {
+    if (details.profile) onVerifiedProfile?.(profileId, details.profile);
     setVerifiedDetails(details);
     setProfileEmail(details.profile?.email || "");
     setProfileMobile(details.profile?.mobile || "");
@@ -422,6 +426,21 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
     }
   };
 
+  const recoverCreateOtpTransaction = (error: AbdmError) => {
+    const invalidTransaction = error.code === "txnId" || error.code === "ABDM-1017" ||
+      error.code === "TRANSACTION_EXPIRED" || (error.code === "OTP_FAILED" && error.httpStatus === 400);
+    if (!invalidTransaction) return false;
+
+    setTxnId("");
+    setFirstOtpTxnId("");
+    setOtp("");
+    setOtpMessage("");
+    otpTimer.reset();
+    setStep("create_input");
+    setInlineError(error.error || "The Aadhaar OTP session is no longer valid. Request a new OTP.");
+    return true;
+  };
+
   const handleCreateVerify = async () => {
     if (!/^\d{6}$/.test(otp)) {
       setInlineError("Please enter a valid 6-digit OTP.");
@@ -468,19 +487,10 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
       await loadAddressSuggestionsAndProceed(nextTxnId);
     } catch (err: any) {
       const abdmErr = err as AbdmError;
-      if (handleAlreadyLinked409(abdmErr)) return;
+      if (handleAlreadyLinked409(abdmErr) || recoverCreateOtpTransaction(abdmErr)) return;
 
       setOtp("");
-      if (abdmErr.httpStatus === 422) {
-        setInlineError(abdmErr.error || "Invalid OTP. Please enter a valid OTP.");
-      } else if (
-        abdmErr.httpStatus === 400 &&
-        (abdmErr.code === "ABDM-1017" || abdmErr.code === "OTP_FAILED")
-      ) {
-        setInlineError(abdmErr.error || "Aadhaar OTP has expired. Request a new code.");
-      } else {
-        handleAbdmError(err, "Verification failed.");
-      }
+      setInlineError(abdmErr.error || "Aadhaar OTP verification failed.");
     } finally {
       setLoading(false);
     }
@@ -501,7 +511,9 @@ export const AbdmFlowDialog: React.FC<AbdmFlowDialogProps> = ({
         description: "A fresh OTP has been sent to your Aadhaar-linked mobile.",
       });
     } catch (err) {
-      handleAbdmError(err, "Failed to resend OTP.");
+      if (!recoverCreateOtpTransaction(err as AbdmError)) {
+        handleAbdmError(err, "Failed to resend OTP.");
+      }
     } finally {
       setLoading(false);
     }

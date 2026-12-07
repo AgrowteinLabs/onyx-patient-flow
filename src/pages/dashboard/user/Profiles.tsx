@@ -32,7 +32,16 @@ import {
 import { useToast } from "@/hooks/use-toast";
 import { AbdmFlowDialog } from "@/components/abdm/AbdmFlowDialog";
 import { AbdmCardDialog } from "@/components/abdm/AbdmCardDialog";
-import { unlinkAbha, formatAbhaDisplay } from "@/services/abdm.service";
+import { unlinkAbha, formatAbhaDisplay, type VerifiedAbhaProfile } from "@/services/abdm.service";
+
+const addressFields = [
+  ["address", "Address"],
+  ["state", "State"],
+  ["district", "District"],
+  ["city", "City"],
+] as const;
+type AddressField = (typeof addressFields)[number][0];
+const emptyAddress: Record<AddressField, string> = { address: "", state: "", district: "", city: "" };
 
 const Profiles = () => {
   const { toast } = useToast();
@@ -45,6 +54,11 @@ const Profiles = () => {
   // Dialog state
   const [openDialog, setOpenDialog] = useState(false);
   const [dialogMode, setDialogMode] = useState<"create" | "edit">("create");
+  const [address, setAddress] = useState(emptyAddress);
+  const [initialAddress, setInitialAddress] = useState(emptyAddress);
+  const [savingProfile, setSavingProfile] = useState(false);
+  const [editError, setEditError] = useState("");
+  const [verifiedProfiles, setVerifiedProfiles] = useState<Record<string, VerifiedAbhaProfile>>({});
   const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
   const [confirmAction, setConfirmAction] = useState<{
     type: "unlink-abha" | "delete-profile";
@@ -107,8 +121,16 @@ const Profiles = () => {
     setConfirmAction({ type: "unlink-abha", profileId });
   };
 
+  const editedProfile = dialogMode === "edit"
+    ? profiles.find((profile) => (profile._id || profile.id) === editingProfileId)
+    : undefined;
+  const linkedIdentity = editedProfile?.abhaStatus === "LINKED";
+
   const handleOpenCreate = () => {
     setDialogMode("create");
+    setEditError("");
+    setAddress(emptyAddress);
+    setInitialAddress(emptyAddress);
     setName("");
     setDob("");
     setGender("Male");
@@ -122,19 +144,25 @@ const Profiles = () => {
 
   const handleOpenEdit = (profile: Profile) => {
     setDialogMode("edit");
-    setEditingProfileId(profile._id || profile.id || null);
-    setName(profile.name);
-    
-    const formattedDob = profile.dob ? profile.dob.split("T")[0] : "";
-    setDob(formattedDob);
-    
-    setGender(profile.gender || "Male");
+    const id = profile._id || profile.id;
+    const linked = profile.abhaStatus === "LINKED";
+    const verified = linked ? verifiedProfiles[id] : undefined;
+    setEditingProfileId(id);
+    setEditError("");
+    setName(verified?.name || profile.name);
+    setDob((verified?.dateOfBirth || profile.dob || "").split("T")[0]);
+    const verifiedGender = verified?.gender;
+    setGender(verifiedGender === "M" ? "Male" : verifiedGender === "F" ? "Female" :
+      verifiedGender === "O" ? "Other" : verifiedGender || profile.gender || (linked ? "" : "Male"));
     setBloodGroup(profile.blood_group || profile.bloodGroup || "O+");
-    
-    const storedPhone = profile.phone_number ? profile.phone_number.slice(1).join("") : "";
-    setPhone(storedPhone);
-    
-    setEmail(profile.email || "");
+    setPhone(profile.phone_number?.[1] || verified?.mobile || "");
+    setEmail(profile.email ?? verified?.email ?? "");
+    const values = { ...emptyAddress };
+    for (const [field] of addressFields) {
+      values[field] = profile[field] ?? verified?.[field] ?? "";
+    }
+    setAddress(values);
+    setInitialAddress(values);
     setHeight(profile.height ? String(profile.height) : "");
     setWeight(profile.weight ? String(profile.weight) : "");
     setOpenDialog(true);
@@ -142,7 +170,9 @@ const Profiles = () => {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!name || !dob) {
+    if (savingProfile) return;
+    setEditError("");
+    if (!linkedIdentity && (!name || !dob)) {
       toast({ title: "Please fill in all required fields", variant: "destructive" });
       return;
     }
@@ -163,14 +193,16 @@ const Profiles = () => {
     }
 
     const payload: any = {
-      name,
-      dob,
-      gender,
+      ...(!linkedIdentity ? { name, dob, gender } : {}),
       blood_group: bloodGroup,
       phone_number: [countryCode, localPhone || "9999999999"],
     };
 
-    if (email.trim()) payload.email = email.trim();
+    if (email.trim() || linkedIdentity) payload.email = email.trim();
+    const changedAddress = linkedIdentity
+      ? addressFields.filter(([field]) => address[field].trim() !== initialAddress[field].trim())
+      : [];
+    for (const [field] of changedAddress) payload[field] = address[field].trim();
     if (height.trim()) payload.height = Number(height);
     if (weight.trim()) payload.weight = Number(weight);
     
@@ -179,6 +211,7 @@ const Profiles = () => {
       payload.bmi = parseFloat((Number(weight) / (hMeter * hMeter)).toFixed(1));
     }
 
+    setSavingProfile(true);
     try {
       if (dialogMode === "create") {
         let prodId = "60d5ec4b1234567890abcdef";
@@ -196,7 +229,17 @@ const Profiles = () => {
         await createProfile(payload);
         toast({ title: "Profile created successfully" });
       } else if (dialogMode === "edit" && editingProfileId) {
-        await updateProfile(editingProfileId, payload);
+        const saved = await updateProfile(editingProfileId, payload);
+        if (changedAddress.length) {
+          const updated = "profile" in saved ? saved.profile : saved;
+          const unsaved = changedAddress.filter(([field]) => (updated?.[field] ?? "") !== payload[field]);
+          if (unsaved.length) {
+            const fields = unsaved.map(([, label]) => label).join(", ");
+            setEditError(`The server did not save these fields: ${fields}. Other profile changes may have been saved.`);
+            void loadProfiles();
+            return;
+          }
+        }
         toast({ title: "Profile updated successfully" });
       }
       setOpenDialog(false);
@@ -204,6 +247,8 @@ const Profiles = () => {
     } catch (err) {
       console.error(err);
       toast({ title: "Operation failed", variant: "destructive" });
+    } finally {
+      setSavingProfile(false);
     }
   };
 
@@ -502,14 +547,15 @@ const Profiles = () => {
       )}
 
       {/* Create / Edit Dialog */}
-      <Dialog open={openDialog} onOpenChange={setOpenDialog}>
-        <DialogContent className="sm:max-w-md rounded-[20px] p-6 border-none shadow-2xl">
+      <Dialog open={openDialog} onOpenChange={(open) => { if (!savingProfile) setOpenDialog(open); }}>
+        <DialogContent className="sm:max-w-md max-h-[90dvh] overflow-y-auto rounded-[20px] p-6 border-none shadow-2xl">
           <DialogHeader>
             <DialogTitle className="text-slate-800 font-black text-xl flex items-center gap-2">
               <User className="h-5 w-5 text-[#2563eb]" /> {dialogMode === "create" ? "Add Family Profile" : "Edit Profile Details"}
             </DialogTitle>
             <DialogDescription className="text-slate-500 text-xs">
-              Fill out the details below to link this profile with this portal account.
+              {linkedIdentity ? "Name, birth date, and gender are locked for ABHA-linked profiles." :
+                "Fill out the details below to link this profile with this portal account."}
             </DialogDescription>
           </DialogHeader>
 
@@ -519,6 +565,7 @@ const Profiles = () => {
               <Input
                 placeholder="Enter patient full name"
                 value={name}
+                disabled={linkedIdentity}
                 onChange={(e) => setName(e.target.value)}
                 required
                 className="rounded-xl border border-slate-200"
@@ -531,6 +578,7 @@ const Profiles = () => {
                 <Input
                   type="date"
                   value={dob}
+                  disabled={linkedIdentity}
                   onChange={(e) => setDob(e.target.value)}
                   required
                   className="rounded-xl border border-slate-200"
@@ -541,9 +589,11 @@ const Profiles = () => {
                 <Label className="text-xs font-bold text-slate-700">Gender *</Label>
                 <select
                   value={gender}
+                  disabled={linkedIdentity}
                   onChange={(e) => setGender(e.target.value)}
                   className="w-full rounded-xl border border-slate-200 bg-white h-10 px-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
+                  {linkedIdentity && !gender && <option value="">Unavailable</option>}
                   <option value="Male">Male</option>
                   <option value="Female">Female</option>
                   <option value="Other">Other</option>
@@ -617,6 +667,20 @@ const Profiles = () => {
               />
             </div>
 
+            {linkedIdentity && (
+              <div className="grid gap-3 text-left sm:grid-cols-2">
+                {addressFields.map(([field, label]) => (
+                  <div key={field} className={field === "address" ? "space-y-1.5 sm:col-span-2" : "space-y-1.5"}>
+                    <Label htmlFor={`profile-${field}`} className="text-xs font-bold text-slate-700">{label}</Label>
+                    <Input id={`profile-${field}`} value={address[field]}
+                      onChange={(event) => setAddress((current) => ({ ...current, [field]: event.target.value }))}
+                      className="rounded-xl border border-slate-200" />
+                  </div>
+                ))}
+              </div>
+            )}
+            {editError && <p role="alert" className="text-sm text-red-700">{editError}</p>}
+
             {bmiPreview !== null && (
               <div className="p-3 bg-[#0ea5e9]/5 border border-[#0ea5e9]/10 rounded-xl flex items-center justify-between text-xs text-slate-700">
                 <span className="font-semibold">Calculated BMI Preview:</span>
@@ -627,10 +691,10 @@ const Profiles = () => {
             )}
 
             <DialogFooter className="mt-6 flex flex-row items-center justify-end gap-2">
-              <Button type="button" variant="outline" className="rounded-xl" onClick={() => setOpenDialog(false)}>
+              <Button type="button" variant="outline" disabled={savingProfile} className="rounded-xl" onClick={() => setOpenDialog(false)}>
                 Cancel
               </Button>
-              <Button type="submit" className="bg-[#2563eb] text-white font-bold rounded-xl shadow-md">
+              <Button type="submit" disabled={savingProfile} className="bg-[#2563eb] text-white font-bold rounded-xl shadow-md">
                 {dialogMode === "create" ? "Add Profile" : "Save Changes"}
               </Button>
             </DialogFooter>
@@ -649,6 +713,9 @@ const Profiles = () => {
             profileGender={abdmProfileGender}
             profileDob={abdmProfileDob}
             onSuccess={loadProfiles}
+            onVerifiedProfile={(id, verified) => {
+              setVerifiedProfiles((current) => ({ ...current, [id]: verified }));
+            }}
             onSwitchProfileByCode={(patientCode) => {
               const target = profiles.find((p) => p.patientCode === patientCode);
               const targetId = target?._id || target?.id;

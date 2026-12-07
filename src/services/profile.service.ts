@@ -15,6 +15,10 @@ export interface Profile {
   bmi?: number;
   phone_number?: string[];
   email?: string;
+  address?: string;
+  state?: string;
+  district?: string;
+  city?: string;
   isMain?: boolean;
   patientCode?: string;
   [key: string]: any;
@@ -52,7 +56,7 @@ export const viewProfile = async (id: string): Promise<Profile> => {
   return res;
 };
 
-export const updateProfile = async (id: string, data: any): Promise<Profile> => {
+export const updateProfile = async (id: string, data: any): Promise<{ profile: Profile } | Profile> => {
   return apiRequest(API_ENDPOINTS.PROFILE.UPDATE(id), {
     method: 'PUT',
     data,
