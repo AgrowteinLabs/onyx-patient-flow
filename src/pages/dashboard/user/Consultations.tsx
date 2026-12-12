@@ -153,7 +153,15 @@ const Consultations = () => {
   const [remoteUserConnected, setRemoteUserConnected] = useState(false);
   const [remoteVideoTrackActive, setRemoteVideoTrackActive] = useState(false);
   const [isRealCall, setIsRealCall] = useState(false);
-  const handleJoinCallRef = useRef<any>(null);
+  const handleJoinCallRef = useRef<(booking?: Booking | null) => Promise<void>>();
+  const joinInFlightRef = useRef(false);
+  const activeBookingIdRef = useRef("");
+  const waitingBookingIdRef = useRef("");
+  const [waitingBookingId, setWaitingBookingId] = useState("");
+  const [joiningCall, setJoiningCall] = useState(false);
+  const [callFailure, setCallFailure] = useState<{ booking: Booking; message: string }>();
+  const [completedVisitId, setCompletedVisitId] = useState("");
+  const autoJoinBookingRef = useRef("");
   const handleConsultationCompletedRef = useRef<any>(null);
   const durationTimerRef = useRef<any>(null);
 
@@ -387,12 +395,10 @@ const Consultations = () => {
       const activeBooking = matchedBooking || (upcoming.length > 0 ? upcoming[0] : null);
       setNextBooking(activeBooking);
 
-      if (autoJoin && activeBooking) {
-        setTimeout(() => {
-          if (handleJoinCallRef.current) {
-            handleJoinCallRef.current(activeBooking);
-          }
-        }, 500);
+      const matchedId = matchedBooking?._id || matchedBooking?.id;
+      if (autoJoin && matchedId && matchedId !== autoJoinBookingRef.current) {
+        autoJoinBookingRef.current = matchedId;
+        void handleJoinCallRef.current?.(matchedBooking);
       }
     } catch (err) {
       console.error(err);
@@ -423,14 +429,9 @@ const Consultations = () => {
     });
 
     const unbindAdmitted = presenceService.on("patient-admitted", (data) => {
-      console.log("Patient admitted event received:", data);
-      const bId = data?.bookingId;
-      toast({
-        title: "Doctor Admitted You",
-        description: "Connecting to active video room now...",
-      });
-      if (handleJoinCallRef.current) {
-        handleJoinCallRef.current({ _id: bId, id: bId });
+      const bookingId = data?.bookingId;
+      if (bookingId && bookingId === waitingBookingIdRef.current) {
+        void handleJoinCallRef.current?.({ _id: bookingId, status: "in_consultation" } as Booking);
       }
     });
 
@@ -510,11 +511,6 @@ const Consultations = () => {
     return `${m}:${s}`;
   };
 
-  const startSimulatedCall = () => {
-    setIsRealCall(false);
-    toast({ title: "Connected to secure telehealth consultation room" });
-  };
-
   const startAgoraCall = async (appId: string, channelName: string, token: string, userUid?: number | string | null) => {
     try {
       setIsRealCall(true);
@@ -574,7 +570,7 @@ const Consultations = () => {
         console.log("[Agora RTC] Doctor left call");
         setRemoteUserConnected(false);
         setRemoteVideoTrackActive(false);
-        handleConsultationCompletedRef.current?.();
+        toast({ title: "The doctor disconnected", description: "Keep this room open while they reconnect." });
       });
 
       // Agora RTC Token Renewal Listener (1 hour expiry)
@@ -594,24 +590,7 @@ const Consultations = () => {
         }
       });
 
-      const rtcToken = (token && !token.toLowerCase().includes("mock") && token.length > 30) ? token : null;
-      // Patient UID format: 1xxxxx
-      const targetUid = userUid !== undefined && userUid !== null && !isNaN(Number(userUid))
-        ? Number(userUid)
-        : 100000 + Math.floor(Math.random() * 899999);
-
-      try {
-        console.log(`[Agora RTC] Joining channel ${channelName} as patient uid=${targetUid}`);
-        await client.join(appId, channelName, rtcToken, targetUid);
-      } catch (joinErr: any) {
-        console.warn("[Agora RTC] Join with token failed:", joinErr);
-        if (rtcToken) {
-          console.log("[Agora RTC] Retrying join with token=null (Testing mode)...");
-          await client.join(appId, channelName, null, targetUid);
-        } else {
-          throw joinErr;
-        }
-      }
+      await client.join(appId, channelName, token, Number(userUid));
 
       // Initialize hardware mic and camera via native Agora SDK
       try {
@@ -620,11 +599,11 @@ const Consultations = () => {
           ANS: true,
           AGC: true,
         });
+        localAudioRef.current = localAudio;
         const localVideo = await AgoraRTC.createCameraVideoTrack({
           encoderConfig: "720p_1",
         });
 
-        localAudioRef.current = localAudio;
         localVideoRef.current = localVideo;
 
         await client.publish([localAudio, localVideo]);
@@ -660,8 +639,8 @@ const Consultations = () => {
       }
 
     } catch (err) {
-      console.error("[Agora RTC] Call error:", err);
-      startSimulatedCall();
+      setIsRealCall(false);
+      throw err;
     }
   };
 
@@ -968,82 +947,67 @@ const Consultations = () => {
     }
   };
 
-  const handleJoinCall = async (bookingOverride?: Booking | null) => {
-    handleJoinCallRef.current = handleJoinCall;
+  const handleJoinCall = async (booking?: Booking | null) => {
+    const target = booking || nextBooking;
+    const bookingId = target?._id || target?.id;
+    if (!bookingId || joinInFlightRef.current || activeBookingIdRef.current) return;
+
+    setCallFailure(undefined);
+    setCompletedVisitId("");
+    const status = target.status?.toLowerCase();
+    if (status === "confirmed") {
+      waitingBookingIdRef.current = bookingId;
+      setWaitingBookingId(bookingId);
+      return;
+    }
+    if (status !== "in_consultation") {
+      toast({ title: "This consultation is not ready to join", variant: "destructive" });
+      return;
+    }
+
+    joinInFlightRef.current = true;
+    setJoiningCall(true);
+    activeBookingIdRef.current = bookingId;
     try {
-      const b = bookingOverride || nextBooking;
-      const targetBookingId = b?._id || b?.id || paramBookingId || (paramReportId ? `report-${paramReportId}` : "instant-telehealth-session");
-      const targetDoctorId = b?.doctorId?._id || (typeof b?.doctorId === "string" ? b.doctorId : undefined);
-
-      let patientName = localStorage.getItem("userName");
-      if (!patientName) {
-        try {
-          const u = JSON.parse(localStorage.getItem("user") || "{}");
-          patientName = u.name || u.phone_number || "Patient";
-        } catch {
-          patientName = "Patient";
-        }
+      const room = await apiRequest<{ token?: string; channelName?: string; appId?: string; uid?: number }>(
+        `/api/video/token/${encodeURIComponent(bookingId)}`,
+      );
+      const appId = room.appId || import.meta.env.VITE_AGORA_APP_ID;
+      if (!room.token || !room.channelName || !appId || !Number.isInteger(Number(room.uid)) || Number(room.uid) <= 0) {
+        throw new Error("The server did not return valid video room credentials.");
       }
-
-      toast({ title: "Connecting to telehealth consultation room..." });
-
-      // Send real-time incoming call alert to Doctor Dashboard
-      presenceService.notifyDoctorIncomingCall({
-        bookingId: targetBookingId,
-        doctorId: targetDoctorId,
-        patientName: patientName || "Patient",
-        reportId: paramReportId || undefined,
-        reason: "Telehealth Video Consultation",
-        type: "instant",
-        timeoutSeconds: 90,
-      });
-      
-      let res: any = null;
-      try {
-        res = await apiRequest(`/api/video/token/${targetBookingId}`, { method: "GET" });
-      } catch (tokenErr: any) {
-        console.warn("Video token API note:", tokenErr?.message || tokenErr);
-        if (tokenErr?.message?.includes("valid consultation state") || tokenErr?.message?.includes("not active")) {
-          toast({
-            title: "Direct Peer Connection Active",
-            description: "Booking status is pending backend payment/confirmation; peer-to-peer room active.",
-          });
-        }
-        res = { 
-          token: "mock-agora-video-jwt-token-xyz",
-          channelName: `room-${targetBookingId}`,
-          appId: import.meta.env.VITE_AGORA_APP_ID || "mock-app-id"
-        };
-      }
-      
-      const token = res?.token || "mock-token-xyz";
-      const channelName = res?.channelName || `room-${targetBookingId}`;
-      const backendUid = res?.uid !== undefined && res?.uid !== null ? res.uid : null;
-      const envAppId = import.meta.env.VITE_AGORA_APP_ID;
-      const appId = (res?.appId && !res.appId.startsWith("mock") && res.appId.length >= 10)
-        ? res.appId
-        : (envAppId && !envAppId.startsWith("mock") && envAppId.length >= 10)
-        ? envAppId
-        : "mock-app-id";
-
-      setVideoToken(token);
+      setVideoToken(room.token);
       setInVideoCall(true);
-
-      const isRealAgora = appId && !appId.startsWith("mock") && appId.length >= 10;
-      if (isRealAgora) {
-        startAgoraCall(appId, channelName, token, backendUid);
-      } else {
-        startSimulatedCall();
-      }
-    } catch (err) {
-      console.error(err);
-      startSimulatedCall();
+      await startAgoraCall(appId, room.channelName, room.token, room.uid);
+      waitingBookingIdRef.current = "";
+      setWaitingBookingId("");
+    } catch (error) {
+      activeBookingIdRef.current = "";
+      waitingBookingIdRef.current = "";
+      setWaitingBookingId("");
+      setInVideoCall(false);
+      setCallFailure({
+        booking: target,
+        message: error instanceof Error ? error.message : "Try joining again.",
+      });
+      const client = clientRef.current;
+      clientRef.current = null;
+      if (client) await client.leave().catch(() => undefined);
+      toast({
+        title: "Could not join the video call",
+        description: error instanceof Error ? error.message : "Try joining again.",
+        variant: "destructive",
+      });
+      void loadData();
+    } finally {
+      joinInFlightRef.current = false;
+      setJoiningCall(false);
     }
   };
-
-  
+  handleJoinCallRef.current = handleJoinCall;
 
   const handleEndCall = async () => {
+    activeBookingIdRef.current = "";
     try {
       if (localAudioRef.current) {
         localAudioRef.current.close();
@@ -1065,14 +1029,22 @@ const Consultations = () => {
     setRemoteUserConnected(false);
     setRemoteVideoTrackActive(false);
     setIsRealCall(false);
-    toast({ title: "Consultation ended successfully" });
+    toast({ title: "You left the video room" });
   };
 
   const handleConsultationCompleted = (completedBookingId?: string) => {
     console.log("[Telehealth] Consultation marked completed by doctor:", completedBookingId);
 
-    // Stop local media and close video dialog
-    handleEndCall();
+    if (!completedBookingId) return;
+    const activeId = activeBookingIdRef.current;
+    if (completedBookingId === waitingBookingIdRef.current) {
+      waitingBookingIdRef.current = "";
+      setWaitingBookingId("");
+    }
+    if (completedBookingId === activeId) {
+      setCompletedVisitId(completedBookingId);
+      void handleEndCall();
+    }
 
     const targetId = completedBookingId || nextBooking?._id || nextBooking?.id || paramBookingId;
     if (targetId) {
@@ -1099,7 +1071,7 @@ const Consultations = () => {
   useEffect(() => {
     if (!inVideoCall) return;
 
-    const currentBookingId = nextBooking?._id || nextBooking?.id || paramBookingId;
+    const currentBookingId = activeBookingIdRef.current;
     if (!currentBookingId) return;
 
     const pollInterval = setInterval(async () => {
@@ -1117,6 +1089,36 @@ const Consultations = () => {
 
     return () => clearInterval(pollInterval);
   }, [inVideoCall, nextBooking, paramBookingId]);
+
+  useEffect(() => {
+    if (!waitingBookingId) return;
+    let inFlight = false;
+    let cancelled = false;
+    const timer = window.setInterval(async () => {
+      if (inFlight) return;
+      inFlight = true;
+      try {
+        const response = await listBookings();
+        if (cancelled || waitingBookingIdRef.current !== waitingBookingId) return;
+        const items = Array.isArray(response) ? response : [];
+        const match = items.find((item: Booking) => (item._id || item.id) === waitingBookingId);
+        if (match?.status === "in_consultation") void handleJoinCallRef.current?.(match);
+        if (match && ["completed", "attended", "rejected", "cancelled", "expired", "postponed"].includes(match.status)) {
+          waitingBookingIdRef.current = "";
+          setWaitingBookingId("");
+          toast({ title: "This consultation is no longer waiting to start" });
+        }
+      } catch {
+        // Keep waiting for the next status check after a connection interruption.
+      } finally {
+        inFlight = false;
+      }
+    }, 4000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(timer);
+    };
+  }, [waitingBookingId, toast]);
 
   const toggleMic = async () => {
     const nextState = !micActive;
@@ -1213,15 +1215,20 @@ const Consultations = () => {
   const totalTimelinePages = Math.max(1, Math.ceil(allTimelineItems.length / timelinePerPage));
   const paginatedTimelineItems = allTimelineItems.slice((timelinePage - 1) * timelinePerPage, timelinePage * timelinePerPage);
 
+  const waitingVisit = [nextBooking, ...bookings].find((booking) =>
+    booking && (booking._id || booking.id) === waitingBookingId
+  );
+  const roomState = joiningCall ? "Connecting" : remoteUserConnected ? "Doctor connected" : "Waiting for doctor";
+
   return (
     <div className="space-y-6 animate-fadeIn">
       {/* Header */}
       <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-4">
         <div>
           <h1 className="text-3xl font-black text-slate-800 tracking-tight flex items-center gap-2">
-            <Video className="h-8 w-8 text-[#2563eb]" /> Telehealth & Consultations
+            <Video className="h-8 w-8 text-[#2563eb]" /> Video consultations
           </h1>
-          <p className="text-slate-500 text-sm mt-1">Join live video visits and explore your consultation summaries</p>
+          <p className="text-slate-500 text-sm mt-1">Start a consultation, join a scheduled visit, or review previous visits.</p>
         </div>
         <div className="flex items-center gap-2">
           <Button
@@ -1233,7 +1240,7 @@ const Consultations = () => {
           >
             <Camera className="h-3.5 w-3.5 text-blue-500" />
             <Mic className="h-3.5 w-3.5 text-emerald-500" />
-            <span>Camera & Mic Setup</span>
+            <span>Check camera and microphone</span>
           </Button>
           <Button variant="outline" size="icon" onClick={loadData} disabled={loading} className="rounded-full">
             <RefreshCcw className={`h-4 w-4 ${loading ? "animate-spin" : ""}`} />
@@ -1241,6 +1248,50 @@ const Consultations = () => {
         </div>
       </div>
 
+      {callFailure && !inVideoCall && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-900">
+          <div>
+            <p className="font-semibold">Could not connect to the video room</p>
+            <p>{callFailure.message}</p>
+          </div>
+          <Button variant="outline" onClick={() => void handleJoinCall(callFailure.booking)}>Try again</Button>
+        </div>
+      )}
+
+      {completedVisitId && !inVideoCall && (
+        <div role="status" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-4 text-sm text-emerald-900">
+          <div>
+            <p className="font-semibold">Your consultation is complete</p>
+            <p>If your doctor issued a prescription, you can find it in Prescriptions.</p>
+          </div>
+          <Button variant="outline" onClick={() => navigate("/dashboard/user/prescriptions")}>View prescriptions</Button>
+        </div>
+      )}
+
+      {waitingBookingId && !inVideoCall && (
+        <section className="flex flex-col gap-5 rounded-2xl border border-blue-200 bg-blue-50 px-5 py-5 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex items-start gap-3">
+            <span className="grid size-10 shrink-0 place-items-center rounded-xl bg-white text-blue-700">
+              <Clock className="size-5" />
+            </span>
+            <div>
+              <h2 className="font-semibold text-slate-900">Waiting room</h2>
+              <p role="status" className="mt-1 text-sm text-slate-700">
+                {joiningCall ? "Connecting to the video room…" :
+                  waitingVisit?.doctorId?.name ? `Waiting for ${waitingVisit.doctorId.name} to admit you.` : "Waiting for your doctor to admit you."}
+              </p>
+              <p className="mt-1 text-xs text-slate-600">Keep this page open. The video room will open when your doctor admits you.</p>
+            </div>
+          </div>
+          <div className="flex flex-wrap gap-2">
+            <Button variant="outline" onClick={() => setPermissionModalOpen(true)}>Check devices</Button>
+            <Button variant="ghost" disabled={joiningCall} onClick={() => {
+              waitingBookingIdRef.current = "";
+              setWaitingBookingId("");
+            }}>Leave waiting room</Button>
+          </div>
+        </section>
+      )}
       {inVideoCall ? (
         /* LIVE CONSULTATION IMMERSIVE LARGE STAGE */
         <div className="space-y-4 animate-fadeIn">
@@ -1260,8 +1311,10 @@ const Consultations = () => {
                   <h2 className="text-base font-black text-white tracking-tight">
                     {nextBooking?.doctorId?.name ? (nextBooking.doctorId.name.toLowerCase().startsWith("dr") ? nextBooking.doctorId.name : `Dr. ${nextBooking.doctorId.name}`) : "Consulting Specialist"}
                   </h2>
-                  <Badge className="bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[10px] font-bold px-2 py-0.5 rounded-full flex items-center gap-1">
-                    <ShieldCheck className="h-3 w-3 text-emerald-400" /> End-to-End Encrypted
+                  <Badge role="status" className={remoteUserConnected
+                    ? "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
+                    : "border-amber-400/30 bg-amber-500/15 text-amber-200"}>
+                    {roomState}
                   </Badge>
                 </div>
                 <p className="text-xs text-slate-400 font-medium">
@@ -1274,7 +1327,7 @@ const Consultations = () => {
             <div className="flex items-center gap-2.5 flex-wrap">
               <div className="bg-white/10 backdrop-blur-md px-3.5 py-1.5 rounded-full border border-white/10 flex items-center gap-2 shadow-inner">
                 <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                <CallTimerBadge active={inVideoCall} />
+                <CallTimerBadge active={inVideoCall && remoteUserConnected} />
               </div>
 
               {/* View Mode Controller: Split Screen (Default) -> Full Width -> Full Screen */}
@@ -1375,8 +1428,8 @@ const Consultations = () => {
                       </h3>
                       <p className="text-xs text-slate-400 max-w-sm mb-4">
                         {remoteUserConnected
-                          ? "The doctor has disabled their camera or is reviewing your clinical reports. Audio stream is live."
-                          : "Encrypted telehealth channel initialized. Ringing doctor's terminal..."}
+                          ? "Doctor video is currently unavailable."
+                          : "The doctor’s audio or video will appear here when available."}
                       </p>
 
                       <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-white/5 border border-white/10 text-[11px] text-slate-300 font-mono">
@@ -1530,7 +1583,7 @@ const Consultations = () => {
                   <div className="p-3 rounded-xl bg-slate-50 border border-slate-100 space-y-1">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Clinical Notes</span>
                     <p className="text-xs text-slate-600 leading-relaxed font-medium">
-                      The doctor is currently taking live clinical notes. Once the call concludes, your digital prescription will appear on your dashboard.
+                      After the visit, any prescription your doctor issues will appear in Prescriptions.
                     </p>
                   </div>
                 </Card>
@@ -1551,7 +1604,7 @@ const Consultations = () => {
                     <Video className="h-6 w-6" />
                   </div>
                   <div>
-                    <h3 className="font-extrabold text-slate-800 text-base">Virtual Telehealth Clinic</h3>
+                    <h3 className="font-extrabold text-slate-800 text-base">Your next visit</h3>
                     {nextBooking ? (
                       (() => {
                         const lc = getBookingLifecycle(nextBooking);
@@ -1574,7 +1627,7 @@ const Consultations = () => {
                 </div>
 
                 <p className="text-slate-500 text-xs leading-relaxed max-w-md">
-                  Consult with your medical expert in a secure, HIPAA-compliant video session. Connect directly with an on-duty doctor on-demand or join your scheduled visit.
+                  Join when your scheduled visit is ready, or request a new consultation.
                 </p>
 
                 {nextBooking ? (
@@ -1600,32 +1653,29 @@ const Consultations = () => {
                 ) : paramReportId ? (
                   <div className="flex items-center gap-2 text-xs font-semibold text-emerald-700 bg-emerald-50 p-3.5 rounded-xl border border-emerald-200 max-w-sm">
                     <CheckCircle2 className="h-4 w-4 text-emerald-600 flex-shrink-0" />
-                    <span>Screening Report Linked (#{paramReportId.slice(-6)}). Telehealth room ready.</span>
+                    <span>Screening report attached to this consultation request.</span>
                   </div>
-                ) : (
-                  <div className="flex items-center gap-2 text-xs font-semibold text-emerald-800 bg-emerald-50/80 p-3.5 rounded-xl border border-emerald-200/80 max-w-sm">
-                    <Zap className="h-4 w-4 text-emerald-600 flex-shrink-0" />
-                    <span>No wait needed! On-demand direct doctor consultation available right now.</span>
-                  </div>
-                )}
+                ) : null}
               </div>
 
               {/* Action Buttons */}
               <div className="mt-8 flex flex-wrap items-center gap-3">
                 <Button 
                   onClick={() => setOpenInstantModal(true)}
-                  className="bg-gradient-to-r from-emerald-500 to-teal-600 hover:opacity-95 text-white font-bold rounded-xl shadow-md h-11 px-6 text-xs flex items-center gap-2"
+                  disabled={joiningCall || !!waitingBookingId}
+                  variant={nextBooking ? "outline" : "default"}
+                  className="h-11 rounded-xl px-5 text-sm"
                 >
-                  <Zap className="h-4 w-4 fill-white text-white" /> Consult Doctor Now (Direct / Instant)
+                  <Zap className="mr-2 size-4" /> Consult now
                 </Button>
 
                 {nextBooking ? (
                   <Button 
                     onClick={() => handleJoinCall()}
-                    variant="outline"
-                    className="border-slate-200 text-slate-700 hover:bg-slate-50 font-bold rounded-xl shadow-xs h-11 px-5 text-xs flex items-center gap-2"
+                    disabled={joiningCall || !!waitingBookingId || getBookingLifecycle(nextBooking).category !== "ready"}
+                    className="h-11 rounded-xl px-5 text-sm"
                   >
-                    <Video className="h-4 w-4 text-[#2563eb]" /> Join Scheduled Visit
+                    <Video className="mr-2 size-4" /> {waitingBookingId ? "In waiting room" : "Join visit"}
                   </Button>
                 ) : (
                   <Button 
