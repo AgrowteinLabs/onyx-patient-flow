@@ -156,6 +156,8 @@ const Consultations = () => {
   const handleJoinCallRef = useRef<(booking?: Booking | null) => Promise<void>>();
   const joinInFlightRef = useRef(false);
   const activeBookingIdRef = useRef("");
+  const waitingDetailsRef = useRef<Booking | null>(null);
+  const [callBooking, setCallBooking] = useState<Booking | null>(null);
   const waitingBookingIdRef = useRef("");
   const [waitingBookingId, setWaitingBookingId] = useState("");
   const [joiningCall, setJoiningCall] = useState(false);
@@ -956,6 +958,7 @@ const Consultations = () => {
     setCompletedVisitId("");
     const status = target.status?.toLowerCase();
     if (status === "confirmed") {
+      waitingDetailsRef.current = target;
       waitingBookingIdRef.current = bookingId;
       setWaitingBookingId(bookingId);
       return;
@@ -968,6 +971,12 @@ const Consultations = () => {
     joinInFlightRef.current = true;
     setJoiningCall(true);
     activeBookingIdRef.current = bookingId;
+    const waitingDetails = waitingDetailsRef.current;
+    const details = [waitingDetails, nextBooking, ...bookings].find((item) =>
+      item && (item._id || item.id) === bookingId
+    );
+    const roomBooking = { ...details, ...target, doctorId: target.doctorId || details?.doctorId };
+    setCallBooking(roomBooking);
     try {
       const room = await apiRequest<{ token?: string; channelName?: string; appId?: string; uid?: number }>(
         `/api/video/token/${encodeURIComponent(bookingId)}`,
@@ -986,8 +995,9 @@ const Consultations = () => {
       waitingBookingIdRef.current = "";
       setWaitingBookingId("");
       setInVideoCall(false);
+      setCallBooking(null);
       setCallFailure({
-        booking: target,
+        booking: roomBooking,
         message: error instanceof Error ? error.message : "Try joining again.",
       });
       const client = clientRef.current;
@@ -1026,6 +1036,7 @@ const Consultations = () => {
     }
 
     setInVideoCall(false);
+    setCallBooking(null);
     setRemoteUserConnected(false);
     setRemoteVideoTrackActive(false);
     setIsRealCall(false);
@@ -1301,7 +1312,7 @@ const Consultations = () => {
               <div className="relative">
                 <div className="h-11 w-11 rounded-[16px] bg-gradient-to-br from-[#0ea5e9] to-[#2563eb] p-0.5 shadow-md shrink-0">
                   <div className="h-full w-full rounded-[14px] bg-[#0A101D] flex items-center justify-center font-black text-sm text-white">
-                    {nextBooking?.doctorId?.name ? nextBooking.doctorId.name[0] : "DR"}
+                    {callBooking?.doctorId?.name ? callBooking.doctorId.name[0] : "DR"}
                   </div>
                 </div>
                 <span className="absolute -bottom-0.5 -right-0.5 h-3 w-3 rounded-full bg-emerald-500 border-2 border-[#0A101D] animate-pulse" />
@@ -1309,7 +1320,7 @@ const Consultations = () => {
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <h2 className="text-base font-black text-white tracking-tight">
-                    {nextBooking?.doctorId?.name ? (nextBooking.doctorId.name.toLowerCase().startsWith("dr") ? nextBooking.doctorId.name : `Dr. ${nextBooking.doctorId.name}`) : "Consulting Specialist"}
+                    {callBooking?.doctorId?.name ? (callBooking.doctorId.name.toLowerCase().startsWith("dr") ? callBooking.doctorId.name : `Dr. ${callBooking.doctorId.name}`) : "Consulting Specialist"}
                   </h2>
                   <Badge role="status" className={remoteUserConnected
                     ? "border-emerald-400/30 bg-emerald-500/15 text-emerald-200"
@@ -1318,7 +1329,7 @@ const Consultations = () => {
                   </Badge>
                 </div>
                 <p className="text-xs text-slate-400 font-medium">
-                  {nextBooking?.doctorId?.specialty || "Telehealth Consultation"} · Ref: {nextBooking?._id ? `#${String(nextBooking._id).slice(-6).toUpperCase()}` : "Active Call"}
+                  {callBooking?.doctorId?.specialty || "Telehealth Consultation"} · Ref: {callBooking?._id ? `#${String(callBooking._id).slice(-6).toUpperCase()}` : "Active Call"}
                 </p>
               </div>
             </div>
@@ -1413,7 +1424,7 @@ const Consultations = () => {
                         <div className="absolute -inset-2 rounded-full bg-[#2563eb]/20 animate-pulse" />
                         <div className="relative h-28 w-28 rounded-full bg-gradient-to-br from-slate-800 to-slate-900 border border-white/15 flex items-center justify-center shadow-2xl">
                           <span className="text-3xl font-black text-white">
-                            {nextBooking?.doctorId?.name ? nextBooking.doctorId.name[0] : "DR"}
+                            {callBooking?.doctorId?.name ? callBooking.doctorId.name[0] : "DR"}
                           </span>
                         </div>
                         <div className="absolute bottom-1 right-1 h-7 w-7 rounded-full bg-emerald-500 border-2 border-[#090D16] flex items-center justify-center">
@@ -1423,8 +1434,8 @@ const Consultations = () => {
 
                       <h3 className="text-lg font-black text-white tracking-tight mb-1">
                         {remoteUserConnected
-                          ? `${nextBooking?.doctorId?.name || "Doctor"}'s Camera Paused`
-                          : `Connecting with Dr. ${nextBooking?.doctorId?.name || "Attending Specialist"}...`}
+                          ? `${callBooking?.doctorId?.name || "Doctor"}'s Camera Paused`
+                          : `Connecting with Dr. ${callBooking?.doctorId?.name || "Attending Specialist"}...`}
                       </h3>
                       <p className="text-xs text-slate-400 max-w-sm mb-4">
                         {remoteUserConnected
@@ -1444,7 +1455,7 @@ const Consultations = () => {
                   {remoteVideoTrackActive && remoteUserConnected && (
                     <div className="absolute bottom-5 left-5 z-20 bg-black/60 backdrop-blur-md px-3.5 py-1.5 rounded-full text-xs font-semibold text-emerald-400 flex items-center gap-2">
                       <span className="h-2 w-2 rounded-full bg-emerald-400 animate-pulse" />
-                      <span>Dr. {nextBooking?.doctorId?.name || "Consulting Specialist"}</span>
+                      <span>Dr. {callBooking?.doctorId?.name || "Consulting Specialist"}</span>
                     </div>
                   )}
                 </div>
@@ -1553,14 +1564,14 @@ const Consultations = () => {
                 <Card className="bg-white border-slate-100 shadow-md rounded-[24px] p-5 space-y-4">
                   <div className="flex items-center gap-3 pb-3 border-b border-slate-100">
                     <div className="h-11 w-11 rounded-2xl bg-blue-50 text-[#2563eb] flex items-center justify-center font-black text-sm uppercase">
-                      {nextBooking?.doctorId?.name ? nextBooking.doctorId.name[0] : "D"}
+                      {callBooking?.doctorId?.name ? callBooking.doctorId.name[0] : "D"}
                     </div>
                     <div>
                       <h4 className="font-extrabold text-slate-800 text-sm">
-                        Dr. {nextBooking?.doctorId?.name || "Consulting Specialist"}
+                        Dr. {callBooking?.doctorId?.name || "Consulting Specialist"}
                       </h4>
                       <p className="text-xs text-slate-500 font-medium">
-                        {nextBooking?.doctorId?.specialty || "Telehealth Consultation"}
+                        {callBooking?.doctorId?.specialty || "Telehealth Consultation"}
                       </p>
                     </div>
                   </div>
@@ -1568,15 +1579,15 @@ const Consultations = () => {
                   <div className="space-y-2 text-xs">
                     <div className="flex justify-between text-slate-500">
                       <span>Consultation Mode:</span>
-                      <span className="font-bold text-slate-800 capitalize">{nextBooking?.type || "Telehealth Video"}</span>
+                      <span className="font-bold text-slate-800 capitalize">{callBooking?.type || "Telehealth Video"}</span>
                     </div>
                     <div className="flex justify-between text-slate-500">
                       <span>Reason / Concern:</span>
-                      <span className="font-bold text-slate-800 truncate max-w-[160px]">{nextBooking?.condition || nextBooking?.reason || "Clinical Evaluation"}</span>
+                      <span className="font-bold text-slate-800 truncate max-w-[160px]">{callBooking?.condition || callBooking?.reason || "Clinical Evaluation"}</span>
                     </div>
                     <div className="flex justify-between text-slate-500">
                       <span>Booking ID:</span>
-                      <span className="font-mono font-bold text-slate-700">{nextBooking?._id ? `#${String(nextBooking._id).slice(-6).toUpperCase()}` : "Active"}</span>
+                      <span className="font-mono font-bold text-slate-700">{callBooking?._id ? `#${String(callBooking._id).slice(-6).toUpperCase()}` : "Active"}</span>
                     </div>
                   </div>
 
