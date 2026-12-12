@@ -103,6 +103,8 @@ const Consultations = () => {
   const [bookings, setBookings] = useState<Booking[]>([]);
   const [pastBookings, setPastBookings] = useState<Booking[]>([]);
   const [nextBooking, setNextBooking] = useState<Booking | null>(null);
+  const [liveBookings, setLiveBookings] = useState<Booking[]>([]);
+  const [bookingLoadError, setBookingLoadError] = useState("");
   const [loading, setLoading] = useState(true);
 
   // Instant Direct Consultation state (No Appointment Needed)
@@ -324,9 +326,10 @@ const Consultations = () => {
   const loadData = async () => {
     try {
       setLoading(true);
+      setBookingLoadError("");
       const [sessionsData, bookingsList, doctorsList] = await Promise.all([
         listSessions("Completed").catch(() => []),
-        listBookings().catch(() => []),
+        listBookings(),
         listDoctors().catch(() => [])
       ]);
       
@@ -357,6 +360,10 @@ const Consultations = () => {
       }
 
       const bookingsArr = Array.isArray(bookingsList) ? bookingsList : [];
+      const activeVisits = bookingsArr.filter((booking) =>
+        !!(booking?._id || booking?.id) && booking.status?.trim().toLowerCase() === "in_consultation"
+      );
+      setLiveBookings(activeVisits);
       const profileBookings = bookingsArr.filter(
         b => { if (!b) return false; const pId = typeof b.profileId === "string" ? b.profileId : b.profileId?._id || b.profileId?.id; return pId === storedProfileId || !pId; }
       );
@@ -394,7 +401,10 @@ const Consultations = () => {
       }
 
       // Next booking must only be chosen if not past, or if explicitly passed in paramBookingId
-      const activeBooking = matchedBooking || (upcoming.length > 0 ? upcoming[0] : null);
+      const activeBooking = matchedBooking
+        || upcoming.find((booking) => booking.status?.trim().toLowerCase() === "in_consultation")
+        || upcoming[0]
+        || null;
       setNextBooking(activeBooking);
 
       const matchedId = matchedBooking?._id || matchedBooking?.id;
@@ -404,6 +414,7 @@ const Consultations = () => {
       }
     } catch (err) {
       console.error(err);
+      setBookingLoadError("Consultations could not be loaded. Refresh to check for an active visit.");
       toast({ title: "Failed to load consultations", variant: "destructive" });
     } finally {
       setLoading(false);
@@ -956,7 +967,7 @@ const Consultations = () => {
 
     setCallFailure(undefined);
     setCompletedVisitId("");
-    const status = target.status?.toLowerCase();
+    const status = target.status?.trim().toLowerCase();
     if (status === "confirmed") {
       waitingDetailsRef.current = target;
       waitingBookingIdRef.current = bookingId;
@@ -1060,6 +1071,7 @@ const Consultations = () => {
     const targetId = completedBookingId || nextBooking?._id || nextBooking?.id || paramBookingId;
     if (targetId) {
       setBookings((prev) => prev.filter((b) => (b._id !== targetId && b.id !== targetId)));
+      setLiveBookings((prev) => prev.filter((booking) => (booking._id || booking.id) !== targetId));
       setNextBooking((prev) => {
         if (prev && (prev._id === targetId || prev.id === targetId)) {
           return null;
@@ -1258,6 +1270,33 @@ const Consultations = () => {
           </Button>
         </div>
       </div>
+
+      {bookingLoadError && !inVideoCall && (
+        <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-900">
+          <p>{bookingLoadError}</p>
+          <Button variant="outline" disabled={loading} onClick={() => void loadData()}>Refresh visits</Button>
+        </div>
+      )}
+
+      {!inVideoCall && liveBookings.length > 0 && (
+        <section aria-labelledby="live-visits-title" className="space-y-3 rounded-2xl border border-emerald-200 bg-emerald-50 px-5 py-4">
+          <h2 id="live-visits-title" className="font-semibold text-emerald-950">Visits in progress</h2>
+          <ul className="divide-y divide-emerald-200">
+            {liveBookings.map((booking) => {
+              const id = booking._id || booking.id;
+              return (
+                <li key={id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div>
+                    <p className="text-sm font-medium text-slate-900">{booking.doctorId?.name || "Video consultation"}</p>
+                    <p className="text-xs text-slate-600">Booking #{id?.slice(-6).toUpperCase()}</p>
+                  </div>
+                  <Button disabled={joiningCall} onClick={() => void handleJoinCall(booking)}>Rejoin visit</Button>
+                </li>
+              );
+            })}
+          </ul>
+        </section>
+      )}
 
       {callFailure && !inVideoCall && (
         <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-red-200 bg-red-50 px-5 py-4 text-sm text-red-900">
